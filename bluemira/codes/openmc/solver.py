@@ -957,15 +957,20 @@ class OpenMCmcioCSGSetup(OpenMCBaseSetup, ABC):
         """Plot an openmc run"""
         return self._plot(run_mode, runtime_params, self.bounding_box, debug=debug)
 
-    @property
-    def volume(self):
+    def volume(self, run_mode, runtime_params, *_args, debug: bool = False):
         """
         Return
         ------
         :
-            the universe volume.
+            the volume.
         """
-        return self.universe.volume
+        return self._volume(
+            run_mode=run_mode,
+            runtime_params=runtime_params,
+            domain=list(self.universe.get_all_cells().values()),
+            bounding_box=self.bounding_box,
+            debug=debug,
+        )
 
 
 class OpenMCmcioCSGTeardown(CodesTeardown):
