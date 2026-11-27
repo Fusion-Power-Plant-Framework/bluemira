@@ -362,6 +362,7 @@ class OpenMCBaseSetup(CodesSetup, ABC):
             raw_uc(min_xyz, "m", "cm"),
             raw_uc(max_xyz, "m", "cm"),
         )
+
         return self._create_model(settings), None
 
 
@@ -1019,7 +1020,7 @@ class OpenMCmcioCSGTeardown(CodesTeardown):
             cell.id: raw_uc(
                 np.nan if cell.volume is None else cell.volume, "cm^3", "m^3"
             )
-            for cell in universe.cells.values()
+            for cell in universe.get_all_cells().values()
         }
 
 
