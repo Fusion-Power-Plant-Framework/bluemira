@@ -1089,7 +1089,18 @@ class OpenMCmcioCSGNeutronicsSolver(OpenMCNeutronicsSolver):
         self._run = self.run_cls(self.out_path, self.name)
         self._teardown = self.teardown_cls(self.out_path, self.name, self.mcio_model)  # type: ignore[ty:invalid-argument-type]
 
-        return cast(
+        outputs = cast(
             "MCIORunResult",
             super()._single_run(run_mode, source_params, runtime_params, debug=debug),
         )
+
+        if run_mode in {OpenMCRunModes.RUN_AND_PLOT, OpenMCRunModes.RUN}:
+            outputs[0].plot_neutronics_outputs(
+                tally_names={
+                    "total_power": "total_power",
+                    "volume_averaged_flux": "total_neutron_flux",
+                    # "total_flux": "total_neutron_flux",
+                }
+            )
+
+        return outputs
