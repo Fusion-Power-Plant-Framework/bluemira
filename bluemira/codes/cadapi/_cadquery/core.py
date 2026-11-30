@@ -18,10 +18,11 @@ from __future__ import annotations
 import contextlib
 import math
 from itertools import pairwise
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import cadquery as cq
 import numpy as np
+from OCP.BOPAlgo import BOPAlgo_MakeConnected
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_CompCurve, BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (
@@ -72,7 +73,7 @@ from OCP.TopAbs import (
 )
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopTools import TopTools_HSequenceOfShape, TopTools_ListOfShape
-from OCP.TopoDS import TopoDS, TopoDS_Compound
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 
 from bluemira.base.look_and_feel import bluemira_warn
@@ -2707,6 +2708,142 @@ def repair_gaps_between_faces(
     return repaired_faces
 
 
+def _imprint_origin_index(mapping: list[tuple[Any, int]], origin: TopoDS_Shape) -> int:
+    """
+    Find the imprintable associated with an original OCP shape.
+
+    Returns
+    -------
+    int
+        The location of the matching solid if it is found.
+
+    Raises
+    ------
+    RuntimeError
+        If the solid is not found.
+    """
+    for original_shape, index in mapping:
+        if origin.IsSame(original_shape):
+            return index
+    raise RuntimeError("Could not identify the original imprintable.")
+
+
+class _Imprinter:
+    """Imprints solids together using the BOPAlgo_MakeConnected algorithm."""
+
+    def __init__(self, *, run_parallel=False, parallel_mode=False, use_obb=False):
+        self._imprint_builder = BOPAlgo_MakeConnected()
+        self._imprint_builder.SetRunParallel(run_parallel)
+        self._imprint_builder.SetParallelMode_s(parallel_mode)
+        self._imprint_builder.SetUseOBB(use_obb)
+
+    def __call__(self, shapes: list[apiSolid]) -> tuple[list[apiSolid | None], int]:
+        """
+        Imprints the solids together, internally mutating the ImprintableSolid.
+
+        Parameters
+        ----------
+        shapes : list[apiShape]
+            The imprintables to imprint together.
+
+        Returns
+        -------
+        tuple[list[apiSolid | None]]
+            The updated shapes and the imprint count
+
+        Raises
+        ------
+        ValueError
+            If the imprintables are not valid.
+        """
+        if len(shapes) != 2:  # noqa: PLR2004
+            raise ValueError("Imprinting requires exactly two solids.")
+
+        bldr = self._imprint_builder
+        bldr.Clear()
+
+        solid_origins: list[tuple[Any, int]] = []
+        face_origins: list[tuple[Any, int]] = []
+
+        for index, solid in enumerate(shapes):
+            bldr.AddArgument(solid.wrapped)
+            solid_origins.append((solid.wrapped, index))
+            face_origins.extend((face.wrapped, index) for face in faces(solid))
+
+        bldr.Perform()
+        result = cq.Shape.cast(bldr.Shape())
+        updated_solids: list[apiSolid | None] = [None, None]
+
+        # Update each original wrapper with its resulting imprinted solid.
+        for resulting_solid in solids(result):
+            origins = bldr.GetOrigins(resulting_solid.wrapped)
+
+            for origin_count, origin in enumerate(origins, start=1):
+                if origin_count > 1:
+                    raise ValueError(
+                        "Imprinter does not support overlapping solids yet."
+                    )
+                input_index = _imprint_origin_index(solid_origins, origin)
+                updated_solids[input_index] = resulting_solid
+
+        total_imprints = 0
+        for resulting_face in faces(result):
+            origins = bldr.GetOrigins(resulting_face.wrapped)
+            origin_count = 0
+            for origin in origins:
+                origin_count += 1
+                if origin_count > 2:  # noqa: PLR2004
+                    raise ValueError(
+                        "Somehow there are more than 2 faces that imprinted this face."
+                    )
+                _imprint_origin_index(face_origins, origin)
+
+            if origin_count == 0:
+                _imprint_origin_index(face_origins, resulting_face.wrapped)
+            if origin_count == 2:  # noqa: PLR2004
+                total_imprints += 1
+
+        return updated_solids, total_imprints
+
+
+def imprint_shapes(
+    shapes: list[cq.Shape],
+    *,
+    run_parallel: bool = False,
+    parallel_mode: bool = False,
+    use_obb: bool = False,
+) -> tuple[list[apiSolid | None], int]:
+    """
+    Imprint two CadQuery shapes, returning their updated solids and count.
+    Each input shape must contain exactly one solid. An empty input is a no-op.
+    """
+    if not shapes:
+        return [], 0
+
+    imprint_solids: list[apiSolid] = []
+    for shape in shapes:
+        if not isinstance(shape, cq.Shape):
+            raise TypeError(
+                "Solid imprinting requires a CadQuery shape, "
+                f"but received {type(shape)}."
+            )
+        shape_solids = solids(shape)
+        if not shape_solids:
+            raise RuntimeError(
+                f"CadQuery shape contains no solid (ShapeType={shape.ShapeType()})."
+            )
+        if len(shape_solids) > 1:
+            raise ValueError(
+                "Expected a single solid for imprinting, "
+                f"but received {len(shape_solids)}."
+            )
+        imprint_solids.append(shape_solids[0])
+
+    return _Imprinter(
+        run_parallel=run_parallel, parallel_mode=parallel_mode, use_obb=use_obb
+    )(imprint_solids)
+
+
 __all__ = [
     "apiFace",
     "area",
@@ -2732,6 +2869,7 @@ __all__ = [
     "faces",
     "fillet_wire_2D",
     "fix_shape",
+    "imprint_shapes",
     "interpolate_bspline",
     "is_closed",
     "is_null",
