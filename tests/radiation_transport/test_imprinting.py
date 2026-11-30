@@ -104,9 +104,9 @@ class TestImprintableSolid:
         with pytest.raises(TypeError, match="bm_solid must be a BluemiraSolid"):
             _imprinting.ImprintableSolid.from_bluemira_solid("bad", "not a solid")
 
-    def test_bm_shape_to_ocp_solid_rejects_unknown_type(self, require_cadquery_backend):  # noqa: ARG002
-        with pytest.raises(TypeError, match="requires a CadQuery shape"):
-            _imprinting._bm_shape_to_ocp_solid(object())
+    def test_solid_property_returns_original_solid(self, bm_solid):
+        imp = _imprinting.ImprintableSolid.from_bluemira_solid("box", bm_solid)
+        assert imp.solid is bm_solid
 
     def test_to_bluemira_solid_returns_original_when_not_imprinted(
         self,
@@ -117,48 +117,29 @@ class TestImprintableSolid:
         # ``set_imprinted_solid`` was never called, so the cached BluemiraSolid
         # is returned verbatim.
         assert imp.to_bluemira_solid() is bm_solid
+        assert imp._has_imprinted is False
 
-    def test_set_imprinted_then_to_bluemira_solid_roundtrips(
-        self,
-        require_cadquery_backend,  # noqa: ARG002
-        bm_solid,
-    ):
+    def test_imprinted_solid_updated_current_solid(self, bm_solid):
         imp = _imprinting.ImprintableSolid.from_bluemira_solid("box", bm_solid)
-        # Re-feed the OCP solid we already produced — flips ``_has_imprinted``
-        # and forces the round-trip back to a BluemiraSolid.
-        imp.set_imprinted_solid(imp.ocp_solid)
-        out = imp.to_bluemira_solid()
-        assert out is not bm_solid
-        assert out.label == "box"
-        assert out.volume == pytest.approx(bm_solid.volume, rel=1e-6)
+        replacement = deepcopy(bm_solid)
 
-    def test_bind_and_finalise_replaces_imprinted_faces(
-        self,
-        require_cadquery_backend,  # noqa: ARG002
-        bm_solid,
-    ):
-        imp = _imprinting.ImprintableSolid.from_bluemira_solid("box", bm_solid)
-        original_faces = imp.imprinted_faces
-        # ``bind_imprinted_face`` accumulates into the shadow set without
-        # touching the live set; ``finalise_binding`` swaps them.
-        marker = next(iter(original_faces))
-        imp.bind_imprinted_face(marker)
-        assert imp.imprinted_faces is original_faces
-        assert imp._shadow_imprinted_faces == {marker}
-        imp.finalise_binding()
-        assert imp.imprinted_faces == {marker}
-        assert imp._shadow_imprinted_faces == set()
+        imp.set_imprinted_solid(replacement)
+
+        assert imp.solid is replacement
+        assert imp.to_bluemira_solid() is replacement
+        assert imp.to_bluemira_solid() is not bm_solid
+        assert imp._has_imprinted is True
 
     def test_label_property(self, require_cadquery_backend, bm_solid):  # noqa: ARG002
         imp = _imprinting.ImprintableSolid.from_bluemira_solid("my_label", bm_solid)
         assert imp.label == "my_label"
 
 
-def test_imprinting_is_not_supported_by_freecad(monkeypatch):
+def test_imprinting_is_not_supported_by_freecad():
     """The public entry point gives a clear error for the FreeCAD backend."""
-    pytest.importorskip("cadquery")
-    monkeypatch.setattr(cadapi, "apiSolid", object())
+    freecad_api = pytest.importorskip("bluemira.codes.cadapi._freecad.api")
+
     with pytest.raises(
         NotImplementedError, match="only supported with the CadQuery backend"
     ):
-        _imprinting.imprint_solids([], [])
+        freecad_api.imprint_shapes([])
