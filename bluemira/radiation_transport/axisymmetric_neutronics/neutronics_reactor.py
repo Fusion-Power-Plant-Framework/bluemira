@@ -257,7 +257,9 @@ class AxisymmetricNeutronicsReactor(ABC):
         ):
             # Renames MCIO material to the accepted format, e.g. "m0", "m1", ...
             mcio_material = to_mcio_material(mat, op_cond, mat_number + 1)
-            decomposer.add_solid(solid, name=name, material=mcio_material)
+            decomposed_solid = decomposer.add_solid(
+                solid, name=name, material=mcio_material
+            )
 
             # Map original component name to MCIO material name
             self.material_name_mapping[name] = mcio_material.name
@@ -265,6 +267,12 @@ class AxisymmetricNeutronicsReactor(ABC):
         # run decomposer to generate void and model
         bluemira_print("Running decomposer")
         decomposer.run()
+
+        # Assign the cell volumes for future reference.
+        # Alternatively, run OpenMC in ``VOLUME`` mode to obtain
+        # stochastic volume calculations.
+        for decomposed_solid in decomposer._decomposition_solids:
+            decomposed_solid.mcio_cell.openmc_cell.volume = decomposed_solid.volume
 
         return decomposer.model.openmc_model, bounding_box
 
