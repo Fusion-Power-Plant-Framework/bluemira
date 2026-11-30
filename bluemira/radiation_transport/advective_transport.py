@@ -88,6 +88,8 @@ class ChargedParticleSolver:
         self._o_point = o_points[0]
         z = self._o_point.z
         self._yz_plane = BluemiraPlane.from_3_points([0, 0, z], [1, 0, z], [1, 1, z])
+        self.first_wall = None
+        self.result = (None, None, None)
 
     @property
     def flux_surfaces(self) -> list[PartialOpenFluxSurface]:
