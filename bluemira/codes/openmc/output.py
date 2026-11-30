@@ -857,20 +857,31 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
 
         Raises
         ------
-        FileNotFoundError
-            If OpenMC fails to create the geometry plot.
+        ValueError
+            If the length of tally values and cell IDs are different.
         """
         output_dir = self.statepoint_file.parent
+        output_dir.mkdir(parents=True, exist_ok=True)
 
         cells = self.model.geometry.get_all_cells()
-        values = np.asarray(values, dtype=float)
+
+        cell_ids = np.asarray(cell_ids, dtype=int).ravel()
+        values = np.asarray(values, dtype=float).ravel()
+
+        if len(cell_ids) != len(values):
+            raise ValueError(
+                f"Number of cell IDs ({len(cell_ids)}) does not match "
+                f"number of tally values ({len(values)})."
+            )
 
         positive = values[np.isfinite(values) & (values > 0)]
 
-        norm = None
-        colours = {}
+        colours = dict.fromkeys(cells.values(), (200, 200, 200))
 
-        if len(positive):
+        norm = None
+        cmap = None
+
+        if positive.size:
             vmin = positive.min()
             vmax = positive.max()
 
@@ -881,10 +892,10 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
             cmap = plt.get_cmap(cmap_name)
 
         for cell_id, value in zip(cell_ids, values, strict=True):
-            if norm is None or not np.isfinite(value) or value <= 0:
-                rgb = (200, 200, 200)
-            else:
+            if norm is not None and np.isfinite(value) and value > 0:
                 rgb = tuple(round(channel * 255) for channel in cmap(norm(value))[:3])
+            else:
+                rgb = (200, 200, 200)
 
             colours[cells[cell_id]] = rgb
 
@@ -903,23 +914,20 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
 
         png_file = output_dir / f"{filename}.png"
 
-        if not png_file.exists():
-            raise FileNotFoundError(f"OpenMC plot was not created: {png_file}")
+        fig, ax = plt.subplots(figsize=(12, 9))
+        ax.imshow(plt.imread(png_file))
+        ax.axis("off")
+        ax.set_title(title)
 
         if norm is not None:
-            fig, ax = plt.subplots(figsize=(12, 9))
-            ax.imshow(plt.imread(png_file))
-            ax.axis("off")
-            ax.set_title(title)
-
             scalar_map = ScalarMappable(norm=norm, cmap=cmap)
             scalar_map.set_array([])
 
             fig.colorbar(scalar_map, ax=ax, fraction=0.035, pad=0.02).set_label(units)
 
-            fig.savefig(png_file, dpi=200, bbox_inches="tight")
-            plt.show()
-            plt.close(fig)
+        fig.savefig(png_file, dpi=200, bbox_inches="tight")
+        plt.show()
+        plt.close(fig)
 
         bluemira_print(f"Saved: {png_file}")
 
@@ -930,9 +938,9 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
         Raises
         ------
         ValueError
-            If required tallies or cell volumes are unavailable.
+            If a required tally or cell-volume data is unavailable or invalid.
         FileNotFoundError
-            If geometry plots cannot be created.
+            If OpenMC fails to create the geometry plot.
         """
         with openmc.StatePoint(str(self.statepoint_file)) as sp:
             for plot_name, tally_name in tally_names.items():
@@ -940,29 +948,57 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
 
                 cell_ids, values = self.get_cell_tally_data(tally)
 
+                cell_ids = np.asarray(cell_ids, dtype=int).ravel()
+                values = np.asarray(values, dtype=float).ravel()
+
                 title = plot_name.replace("_", " ").title()
                 units = "eV/source particle"
                 cmap_name = "inferno"
 
                 if plot_name == "volume_averaged_flux":
+                    # Select material-filled cells only.
+                    material_cell_ids = {
+                        cell.id
+                        for cell in self.model.geometry.get_all_cells().values()
+                        if isinstance(cell.fill, openmc.Material)
+                    }
+
+                    mask = np.isin(cell_ids, list(material_cell_ids))
+
+                    cell_ids = cell_ids[mask]
+                    values = values[mask]
+
+                    if len(cell_ids) == 0:
+                        raise ValueError(
+                            "No material-filled cells found in the flux tally."
+                        )
+
                     volumes = self.get_cell_volumes(self.cell_vols, cell_ids)
 
+                    missing_volumes = [
+                        cid
+                        for cid in cell_ids
+                        if cid not in volumes
+                        or not np.isfinite(volumes[cid])
+                        or volumes[cid] <= 0
+                    ]
+
+                    if missing_volumes:
+                        raise ValueError(
+                            f"Missing or invalid volumes for material cells: "
+                            f"{missing_volumes}"
+                        )
+
                     values = np.array([
-                        flux / (volumes[cell_id] * 1e6)
+                        flux / (volumes[cell_id] * 1e6)  # m3 to cm3
                         for cell_id, flux in zip(cell_ids, values, strict=True)
                     ])
 
                     units = "particle/cm2/source particle"
                     cmap_name = "viridis"
 
-                    bluemira_print("\nVolume-averaged neutron flux:")
-
-                    for cell_id, flux in zip(cell_ids, values, strict=True):
-                        bluemira_print(
-                            f"Cell {cell_id:>5}: "
-                            f"Volume = {volumes[cell_id]:.6e} m3, "
-                            f"Flux = {flux:.6e} {units}"
-                        )
+                if plot_name == "total_flux":
+                    units = "particle·cm/source particle"
 
                 self.plot_xz_tally(
                     cell_ids=cell_ids,

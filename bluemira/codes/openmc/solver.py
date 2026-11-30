@@ -511,6 +511,7 @@ class OpenMCRun(CodesTask):
         folder = run_mode.name.lower()
         cwd = Path(self.out_path, folder)
         cwd.mkdir(parents=True, exist_ok=True)
+
         return self._run(
             run_mode,
             model.run,
