@@ -1081,6 +1081,19 @@ def reverse_shape(shape: apiShape) -> apiShape:
     return copy
 
 
+def imprint_shapes(
+    shapes: list[apiShape],
+    *,
+    run_parallel: bool = False,
+    parallel_mode: bool = False,
+    use_obb: bool = False,
+) -> tuple[list[apiSolid | None], int]:
+    """Imprinting is not supported by the FreeCAD geometry backend."""
+    raise NotImplementedError(
+        "Solid imprinting is only supported with the CadQuery backend."
+    )
+
+
 def wire_from_edges(edge_list: list) -> apiWire:
     """Create a wire from a list of edges.
 
