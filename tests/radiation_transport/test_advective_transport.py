@@ -498,10 +498,6 @@ class TestNoIntersectionRegion:
 
 
 class TestDNClipping:
-    @pytest.mark.xfail(
-        reason="This test is currently failing due to a known "
-        "bug in the clipping algorithm."
-    )
     def test_flux_surfaces_stop_at_first_wall_crossing(self, dn_solved):
         """
         Bug: the wall intersection routine occasionally missed the first crossing
