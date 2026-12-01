@@ -19,9 +19,11 @@ from bluemira.geometry.coordinates import (
     check_linesegment,
     coords_plane_intersect,
     get_centroid,
+    get_horizontal_crossings,
     get_intersect,
     get_normal_vector,
     get_perimeter,
+    get_segment_intersections,
     in_polygon,
     join_intersect,
     on_polygon,
@@ -644,6 +646,126 @@ class TestIntersections:
         assert len(intx) == len(args), f"{len(intx)} != {len(args)}"
         np.testing.assert_allclose(np.sort(intx), np.sort(tf.x[args]))
         np.testing.assert_allclose(np.sort(intz), np.sort(tf.z[args]))
+
+    def test_get_intersect_touching_endpoints(self):
+        # The polylines only touch where a vertex of one is the end of the other
+        xy1 = np.array([[8.0, 1.0, 2.0], [3.0, 4.0, 10.0]])
+        xy2 = np.array([[1.0, 8.0], [4.0, 10.0]])
+        np.testing.assert_allclose(get_intersect(xy1, xy2), [[1.0], [4.0]])
+
+    @pytest.mark.parametrize("swap", [False, True])
+    def test_get_intersect_exact_on_axis_aligned_line(self, swap):
+        th = np.linspace(0.1, 2 * np.pi + 0.1, 77)
+        curve = np.vstack((7 + 2.3 * np.cos(th), 1.1 * np.sin(th)))
+        z0 = -0.123456789
+        line = np.array([[0.0, 20.0], [z0, z0]])
+        xy1, xy2 = (line, curve) if swap else (curve, line)
+        inter = get_intersect(xy1, xy2)
+        assert inter.shape[1] == 2
+        assert np.all(inter[1] == z0)
+
+    def test_join_intersect_exact_on_axis_aligned_line(self):
+        th = np.linspace(0.1, 2 * np.pi + 0.1, 77)
+        curve = Coordinates({"x": 7 + 2.3 * np.cos(th), "z": 1.1 * np.sin(th)})
+        z0 = -0.123456789
+        dest, args = join_intersect(
+            curve, Coordinates({"x": [0.0, 20.0], "z": [z0, z0]}), get_arg=True
+        )
+        assert len(args) == 2
+        assert np.all(dest.z[args] == z0)
+
+    def test_get_intersect_no_intersection(self):
+        xy1 = np.array([[0.0, 1.0], [0.0, 0.0]])
+        xy2 = np.array([[0.0, 1.0], [1.0, 1.0]])
+        assert get_intersect(xy1, xy2).shape == (2, 0)
+
+
+class TestSegmentIntersections:
+    def test_crossing(self):
+        xy1 = np.array([[0.0, 2.0, 4.0], [0.0, 0.0, 0.0]])
+        xy2 = np.array([[3.0, 3.0], [-1.0, 1.0]])
+        seg1, t1, seg2, t2 = get_segment_intersections(xy1, xy2)
+        np.testing.assert_array_equal(seg1, [1])
+        np.testing.assert_allclose(t1, [0.5])
+        np.testing.assert_array_equal(seg2, [0])
+        np.testing.assert_allclose(t2, [0.5])
+
+    def test_vertex_found_on_both_segments(self):
+        xy1 = np.array([[0.0, 2.0, 4.0], [0.0, 0.0, 0.0]])
+        xy2 = np.array([[2.0, 2.0], [-1.0, 1.0]])
+        seg1, t1, _, _ = get_segment_intersections(xy1, xy2)
+        np.testing.assert_array_equal(np.sort(seg1 + t1), [1.0, 1.0])
+
+    def test_parallel_and_collinear_segments_do_not_intersect(self):
+        xy1 = np.array([[0.0, 2.0], [0.0, 0.0]])
+        for xy2 in (np.array([[0.0, 2.0], [1.0, 1.0]]), np.array([[1.0, 3.0], [0, 0]])):
+            seg1, *_ = get_segment_intersections(xy1, xy2)
+            assert len(seg1) == 0
+
+
+class TestHorizontalCrossings:
+    def test_vertex_on_line_counted_once(self):
+        x = np.array([0.0, 1.0, 2.0, 3.0])
+        z = np.array([-1.0, 0.0, 1.0, -1.0])
+        x_cross, seg, t = get_horizontal_crossings(x, z, 0.0)
+        np.testing.assert_allclose(x_cross, [1.0, 2.5])
+        np.testing.assert_array_equal(seg, [1, 2])
+        np.testing.assert_allclose(t, [0.0, 0.5])
+
+    def test_no_crossing(self):
+        x_cross, seg, t = get_horizontal_crossings([0.0, 1.0], [1.0, 2.0], 0.0)
+        assert len(x_cross) == len(seg) == len(t) == 0
+
+
+def _xz(x, z):
+    return Coordinates({"x": np.asarray(x, float), "z": np.asarray(z, float)})
+
+
+class TestJoinIntersect:
+    # One target segment crossed twice by the reference, at x = 3 and x = 7
+    tgt = _xz([0.0, 10.0, 10.0], [0.0, 0.0, 5.0])
+    ref = _xz([3.0, 3.0, 7.0, 7.0], [-1.0, 1.0, 1.0, -1.0])
+
+    def test_two_intersections_on_one_segment_are_in_order(self):
+        dest, args = join_intersect(self.tgt, self.ref, get_arg=True)
+        np.testing.assert_allclose(dest.x, [0.0, 3.0, 7.0, 10.0, 10.0])
+        np.testing.assert_allclose(dest.z, [0.0, 0.0, 0.0, 0.0, 5.0])
+        assert args == [1, 2]
+
+    def test_intersection_at_existing_vertex_is_not_duplicated(self):
+        ref = _xz([10.0, 12.0], [0.0, 0.0])  # touches the target at its vertex (10, 0)
+        dest, args = join_intersect(self.tgt, ref, get_arg=True)
+        assert len(dest) == len(self.tgt)
+        assert args == [1]
+
+    def test_no_intersection(self):
+        dest, args = join_intersect(
+            self.tgt, _xz([20.0, 21.0], [0.0, 1.0]), get_arg=True
+        )
+        np.testing.assert_array_equal(dest.xyz, self.tgt.xyz)
+        assert args == []
+
+    def test_crossing_at_reference_vertex(self):
+        # The target crosses the reference exactly at a reference vertex, (7, 0)
+        th = np.linspace(0, 2 * np.pi, 40)
+        ref = _xz(5 + 2 * np.cos(th), 2 * np.sin(th))
+        tgt = _xz([0.0, 4.0, 6.0, 10.0], [0.1, 0.2, -0.1, 0.3])
+        dest, args = join_intersect(tgt, ref, get_arg=True)
+        assert len(dest) == len(tgt) + 2
+        np.testing.assert_allclose(dest.x[args], [3.00880686, 7.0], atol=1e-6)
+
+    def test_args_point_at_intersections(self):
+        th = np.linspace(0.05, 2 * np.pi + 0.05, 40)
+        ref = _xz(5 + 2 * np.cos(th), 2 * np.sin(th))
+        tgt = _xz([0.0, 4.0, 6.0, 10.0], [0.1, 0.2, -0.1, 0.3])
+        dest, args = join_intersect(tgt, ref, get_arg=True)
+        np.testing.assert_allclose(dest.xz[:, args], get_intersect(tgt.xz, ref.xz))
+
+    def test_three_point_target(self):
+        # A (3, 3) array would be ambiguous to Coordinates
+        tgt = _xz([0.0, 2.0, 4.0], [0.0, 0.0, 0.0])
+        dest = join_intersect(tgt, _xz([1.0, 1.0], [-1.0, 1.0]))
+        np.testing.assert_allclose(dest.x, [0.0, 1.0, 2.0, 4.0])
 
 
 @pytest.mark.classplot

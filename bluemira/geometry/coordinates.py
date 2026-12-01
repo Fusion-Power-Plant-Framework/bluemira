@@ -1978,6 +1978,86 @@ def _coords_plane_intersect(
     return out
 
 
+def get_segment_intersections(
+    xy1: npt.ArrayLike, xy2: npt.ArrayLike
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Find the intersections between the segments of two 2-D polylines, and the
+    segments on which they lie.
+
+    Parameters
+    ----------
+    xy1:
+        The first polyline. Shape = (2, N)
+    xy2:
+        The second polyline. Shape = (2, M)
+
+    Returns
+    -------
+    seg1:
+        Index of the segment of ``xy1`` on which each intersection lies
+    t1:
+        Fraction along that segment of each intersection, in [0, 1]
+    seg2:
+        Index of the segment of ``xy2`` on which each intersection lies
+    t2:
+        Fraction along that segment of each intersection, in [0, 1]
+
+    Notes
+    -----
+    Parallel segments (including overlapping collinear ones) do not intersect.
+    An intersection at a vertex shared by two segments is found on both of them.
+    """
+    return _get_segment_intersections(
+        np.ascontiguousarray(xy1, dtype=np.float64),
+        np.ascontiguousarray(xy2, dtype=np.float64),
+    )
+
+
+@nb.jit(cache=True, nopython=True)
+def _get_segment_intersections(
+    xy1: np.ndarray, xy2: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    seg1 = []
+    t1 = []
+    seg2 = []
+    t2 = []
+    for i in range(xy1.shape[1] - 1):
+        x_start1, y_start1 = xy1[0, i], xy1[1, i]
+        dx1, dy1 = xy1[0, i + 1] - x_start1, xy1[1, i + 1] - y_start1
+        for j in range(xy2.shape[1] - 1):
+            x_start2, y_start2 = xy2[0, j], xy2[1, j]
+            dx2, dy2 = xy2[0, j + 1] - x_start2, xy2[1, j + 1] - y_start2
+
+            # Cheap rejection of segments whose bounding boxes do not overlap
+            if (
+                max(x_start1, x_start1 + dx1) < min(x_start2, x_start2 + dx2)
+                or min(x_start1, x_start1 + dx1) > max(x_start2, x_start2 + dx2)
+                or max(y_start1, y_start1 + dy1) < min(y_start2, y_start2 + dy2)
+                or min(y_start1, y_start1 + dy1) > max(y_start2, y_start2 + dy2)
+            ):
+                continue
+
+            # Solve start1 + t * d1 = start2 + u * d2 (zero cross product: parallel)
+            cross = dx1 * dy2 - dy1 * dx2
+            if cross == 0:
+                continue
+            offset_x, offset_y = x_start2 - x_start1, y_start2 - y_start1
+            t = (offset_x * dy2 - offset_y * dx2) / cross
+            u = (offset_x * dy1 - offset_y * dx1) / cross
+            if 0 <= t <= 1 and 0 <= u <= 1:
+                seg1.append(i)
+                t1.append(t)
+                seg2.append(j)
+                t2.append(u)
+    return (
+        np.array(seg1, dtype=np.int64),
+        np.array(t1, dtype=np.float64),
+        np.array(seg2, dtype=np.int64),
+        np.array(t2, dtype=np.float64),
+    )
+
+
 def get_intersect(xy1: np.ndarray, xy2: np.ndarray) -> npt.NDArray:
     """
     Calculates the intersection points between two sets of 2-D coordinates. Will return
@@ -1999,75 +2079,78 @@ def get_intersect(xy1: np.ndarray, xy2: np.ndarray) -> npt.NDArray:
 
     Notes
     -----
-    D. Schwarz, <https://uk.mathworks.com/matlabcentral/fileexchange/11837-fast-and-robust-curve-intersections>
+    See :func:`get_segment_intersections`, which also gives the segments on which the
+    intersections lie.
     """
-    x1, y1 = xy1
-    x2, y2 = xy2
-
-    def inner_inter(x_1, x_2):
-        n1, n2 = x_1.shape[0] - 1, x_2.shape[0] - 1
-        xx1 = np.c_[x_1[:-1], x_1[1:]]
-        xx2 = np.c_[x_2[:-1], x_2[1:]]
-        return (
-            np.less_equal(
-                np.tile(xx1.min(axis=1), (n2, 1)).T, np.tile(xx2.max(axis=1), (n1, 1))
-            ),
-            np.greater_equal(
-                np.tile(xx1.max(axis=1), (n2, 1)).T, np.tile(xx2.min(axis=1), (n1, 1))
-            ),
-        )
-
-    x_x = inner_inter(x1, x2)
-    z_z = inner_inter(y1, y2)
-    m, k = np.nonzero(x_x[0] & x_x[1] & z_z[0] & z_z[1])
-    n = len(m)
-    a_m, xz, b_m = np.zeros((4, 4, n)), np.zeros((4, n)), np.zeros((4, n))
-    a_m[0:2, 2, :] = -1
-    a_m[2:4, 3, :] = -1
-    a_m[0::2, 0, :] = np.diff(np.c_[x1, y1], axis=0)[m, :].T
-    a_m[1::2, 1, :] = np.diff(np.c_[x2, y2], axis=0)[k, :].T
-    b_m[0, :] = -x1[m].ravel()
-    b_m[1, :] = -x2[k].ravel()
-    b_m[2, :] = -y1[m].ravel()
-    b_m[3, :] = -y2[k].ravel()
-    for i in range(n):
-        try:
-            xz[:, i] = np.linalg.solve(a_m[:, :, i], b_m[:, i])
-        except np.linalg.LinAlgError:
-            # Parallel segments. Will raise numpy RuntimeWarnings
-            xz[0, i] = np.nan
-    in_range = (xz[0, :] >= 0) & (xz[1, :] >= 0) & (xz[0, :] <= 1) & (xz[1, :] <= 1)
-    xz = xz[2:, in_range].T  # shape: (N, 2)
-    return np.unique(xz, axis=0).T  # transposed from (unique(N), 2) to (2, unique(N))
+    xy1 = np.asarray(xy1, dtype=float)
+    xy2 = np.asarray(xy2, dtype=float)
+    points = _intersection_points(xy1, xy2, *get_segment_intersections(xy1, xy2))
+    return np.unique(points.T, axis=0).T  # transposed from (unique(N), 2) to (2, N)
 
 
-@nb.jit(cache=True, nopython=True)
-def _intersect_count(xz_inter: np.ndarray, xz_2: np.ndarray) -> np.ndarray:
-    """Get the indices of the intersects that are
+def _intersection_points(
+    xy1: np.ndarray,
+    xy2: np.ndarray,
+    seg1: np.ndarray,
+    t1: np.ndarray,
+    seg2: np.ndarray,
+    t2: np.ndarray,
+) -> np.ndarray:
+    """
+    The 2-D points of intersections found by :func:`get_segment_intersections`.
 
-    Parameters
-    ----------
-    xz_inter:
-        x and z coordinates of the points created by the get_intersect function,
-        shape = (N, 2)
-    xz_2:
-        x and z coordinates of one of the vertices of the polygon inputted into the
-        get_intersect function.
-        shape = (N, 2)
+    Each point is interpolated along its segment of ``xy1``, except for the
+    coordinates in which its segment of ``xy2`` is constant, which are taken from
+    ``xy2``: an intersection with a horizontal or vertical segment of either
+    polyline then lies exactly on it.
 
     Returns
     -------
-    insertion_locations:
-        a list of indices j, where the xz_inter[i] is expected to lie on the
-        [j]-th edge, i.e. between xz_2[j] and xz_2[j+1]
+    :
+        The intersection points, shape (2, n)
     """
-    insertion_locations = []
-    for xz_inter_point in xz_inter:
-        for j in range(len(xz_2) - 1):
-            if check_linesegment(xz_2[j], xz_2[j + 1], xz_inter_point):
-                insertion_locations.append(j)
-                break
-    return np.array(insertion_locations)
+    d1 = xy1[:, seg1 + 1] - xy1[:, seg1]
+    d2 = xy2[:, seg2 + 1] - xy2[:, seg2]
+    p1 = xy1[:, seg1] + t1 * d1
+    p2 = xy2[:, seg2] + t2 * d2
+    return np.where(d2 == 0, p2, p1)
+
+
+def get_horizontal_crossings(
+    x: np.ndarray, z: np.ndarray, z0: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Find where a 2-D polyline crosses the horizontal line z = z0, and the segments
+    on which the crossings lie.
+
+    A half-open rule is used for each segment, so that a vertex lying exactly on the
+    line is counted once when the polyline passes through it.
+
+    Parameters
+    ----------
+    x:
+        The x coordinates of the polyline
+    z:
+        The z coordinates of the polyline
+    z0:
+        The height of the horizontal line
+
+    Returns
+    -------
+    x_cross:
+        The x coordinates of the crossings
+    seg:
+        The index of the segment on which each crossing lies
+    t:
+        The fraction along its segment of each crossing, in [0, 1]
+    """
+    x = np.asarray(x, dtype=float)
+    d = np.asarray(z, dtype=float) - z0
+    d0, d1 = d[:-1], d[1:]
+    seg = np.flatnonzero(((d0 <= 0) & (d1 > 0)) | ((d0 > 0) & (d1 <= 0)))
+    t = d0[seg] / (d0[seg] - d1[seg])
+    x_cross = x[seg] + t * (x[seg + 1] - x[seg])
+    return x_cross, seg, t
 
 
 def join_intersect(
@@ -2085,41 +2168,55 @@ def join_intersect(
         The reference polygon's vertices expressed as Coordinates.
     get_arg:
         Whether or not to return the indices in the MODIFIED tgt_poly which are newly
-        inerted (intersection) points.
+        inserted (intersection) points.
 
     Returns
     -------
     dest_poly:
         Destination polygon, which is the union of the
         (target polygon) and (intersection points).
+    insertion_locations:
+        Only returned if get_arg is True: the sorted indices in dest_poly of the
+        intersection points (including those that coincide with an existing vertex
+        of tgt_poly).
 
-    set of insertion_locations:
-        Only returned if get_arg is True:
-        The indices in tgt_poly in which the intersections were added.
+    Notes
+    -----
+    The intersections are found in the x-z plane. Each one is inserted on the
+    segment of tgt_poly where it was found, in order along tgt_poly, and is not
+    inserted again where it coincides with an existing vertex.
     """
-    xz_inter = get_intersect(tgt_poly.xz, ref_poly.xz).T
+    xyz = tgt_poly.xyz
+    tgt_xz, ref_xz = tgt_poly.xz, ref_poly.xz
+    seg, t, ref_seg, ref_t = get_segment_intersections(tgt_xz, ref_xz)
 
-    # Use the insertion order to sort the intersection points,
-    # then get the NEW insertion order.
-    xz_int = xz_inter[_intersect_count(xz_inter, tgt_poly.xz.T).argsort()]
-    insertion_locations = _intersect_count(xz_int, tgt_poly.xz.T)
+    # Order the intersections along the target, and drop duplicates (a crossing at
+    # a vertex is found on both of the segments that share it)
+    order = np.argsort(seg + t, kind="stable")
+    seg, t, ref_seg, ref_t = seg[order], t[order], ref_seg[order], ref_t[order]
+    keep = np.ones(len(seg), dtype=bool)
+    keep[1:] = np.diff(seg + t) > EPS
+    seg, t, ref_seg, ref_t = seg[keep], t[keep], ref_seg[keep], ref_t[keep]
 
-    dest_poly = tgt_poly.copy()
-    num_inserted = 0
-    for i, insert_loc in enumerate(insertion_locations):
-        # Two intersection points, one after the other
-        bump = 0 if i > 0 and insertion_locations[i - 1] == insert_loc else 1
-        if not np.isclose(dest_poly.xz.T, xz_int[i]).all(axis=1).any():
-            # Only increment counter if the intersection isn't already in the Coordinates
-            dest_poly.insert(
-                [xz_int[i, 0], 0, xz_int[i, 1]], index=insert_loc + num_inserted + bump
-            )
-            num_inserted += 1
+    # y is interpolated along the target, x and z as in get_intersect
+    points = xyz[:, seg] + t * (xyz[:, seg + 1] - xyz[:, seg])
+    points[[0, 2]] = _intersection_points(tgt_xz, ref_xz, seg, t, ref_seg, ref_t)
+    at_start = np.isclose(points, xyz[:, seg]).all(axis=0)
+    at_end = np.isclose(points, xyz[:, seg + 1]).all(axis=0) & ~at_start
+    new = ~(at_start | at_end)
 
-    if get_arg:
-        insertion_locations = [dest_poly.argmin([x, 0, z]) for x, z in xz_inter]
-        return dest_poly, list(set(insertion_locations))
-    return dest_poly
+    insert_at = seg[new] + 1  # positions in the original array
+    dest = np.insert(xyz, insert_at, points[:, new], axis=1)
+
+    dest_poly = Coordinates({"x": dest[0], "y": dest[1], "z": dest[2]})
+    if not get_arg:
+        return dest_poly
+
+    # Indices in dest: a point moves along by the number of points inserted before it
+    vertex = np.where(at_start, seg, seg + 1)
+    args = vertex + np.searchsorted(insert_at, vertex, side="right")
+    args[new] = insert_at + np.arange(len(insert_at))
+    return dest_poly, sorted({int(a) for a in args})
 
 
 def convex_2d_hull_coordinates(coordinates: Coordinates) -> Coordinates:
