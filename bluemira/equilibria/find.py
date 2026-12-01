@@ -587,8 +587,8 @@ def get_multiple_contours(
         x, z, array, name="mpl2014", line_type=LineType.SeparateCode
     )
     return [
-        cast("list[npt.NDArray]", lines)
-        for lines, _ in con_gen.multi_lines(np.atleast_1d(values))
+        cast("list[npt.NDArray]", lines[0])
+        for lines in con_gen.multi_lines(np.atleast_1d(values))
     ]
 
 

@@ -55,14 +55,14 @@ class ChargedParticleSolver:
         (default: 0.001).
     """
 
-    first_wall: Coordinates
+    first_wall: Coordinates | None
     flux_surfaces_ob_down: list[PartialOpenFluxSurface] | None
     flux_surfaces_ob_up: list[PartialOpenFluxSurface] | None
     flux_surfaces_ib_down: list[PartialOpenFluxSurface] | None
     flux_surfaces_ib_up: list[PartialOpenFluxSurface] | None
     x_sep_omp: float
     x_sep_imp: float
-    result: tuple[np.ndarray, ...]
+    result: tuple[np.ndarray | None, ...]
 
     def __init__(
         self,
@@ -144,6 +144,26 @@ class ChargedParticleSolver:
                 "A SN equilibrium was detected but you power distribution is not 0"
                 " in either the lower or upper directions."
             )
+
+    def _get_first_wall(self) -> Coordinates:
+        """
+        Get the processed first wall.
+
+        Returns
+        -------
+        :
+            The processed first wall
+
+        Raises
+        ------
+        AdvectionTransportError
+            If the first wall has not been initialised (via :meth:`analyse`)
+        """
+        if self.first_wall is None:
+            raise AdvectionTransportError(
+                "First wall has not been initialised: call 'analyse' first."
+            )
+        return self.first_wall
 
     def _process_first_wall(
         self, first_wall: Coordinates
@@ -290,11 +310,12 @@ class ChargedParticleSolver:
         AdvectionTransportError
             If first wall has not been initialized
         """
+        first_wall = self._get_first_wall()
         # Get wall xyz array and angle on poloidal plane
         xyz_wall = (
-            self.first_wall.xyz[:, self.first_wall.x >= self._o_point.x]
+            first_wall.xyz[:, first_wall.x >= self._o_point.x]
             if lfs
-            else self.first_wall.xyz[:, self.first_wall.x <= self._o_point.x]
+            else first_wall.xyz[:, first_wall.x <= self._o_point.x]
         )
         theta_wall = np.arctan2(xyz_wall[2], xyz_wall[0])
 
@@ -436,7 +457,7 @@ class ChargedParticleSolver:
         self._make_flux_surfaces_ob()
 
         # Find the intersections of the flux surfaces with the first wall
-        self._clip_flux_surfaces(self.first_wall)
+        self._clip_flux_surfaces(self._get_first_wall())
 
         x_omp, z_omp, x_lfs_inter, z_lfs_inter, alpha_lfs = self._get_arrays(
             self.flux_surfaces_ob_down
@@ -528,7 +549,7 @@ class ChargedParticleSolver:
         self._make_flux_surfaces_ib()
 
         # Find the intersections of the flux surfaces with the first wall
-        self._clip_flux_surfaces(self.first_wall)
+        self._clip_flux_surfaces(self._get_first_wall())
 
         (x_omp, z_omp, x_lfs_down_inter, z_lfs_down_inter, alpha_lfs_down) = (
             self._get_arrays(self.flux_surfaces_ob_down)
@@ -757,15 +778,12 @@ class ChargedParticleSolver:
         for f_s in self.flux_surfaces:
             plot_coordinates(f_s.coords, ax=ax, linewidth=0.01)
 
-        cm = ax.scatter(
-            self.result[0],
-            self.result[1],
-            c=self.result[2],
-            s=10,
-            zorder=Zorder.RADIATION.value,
-            cmap="plasma",
-        )
-        ax.figure.colorbar(cm, label="MW/m²")
+        x, z, heat_flux = self.result
+        if x is not None and z is not None and heat_flux is not None:
+            cm = ax.scatter(
+                x, z, c=heat_flux, s=10, zorder=Zorder.RADIATION.value, cmap="plasma"
+            )
+            ax.figure.colorbar(cm, label="MW/m²")
         if show:
             plt.show()
         return ax
