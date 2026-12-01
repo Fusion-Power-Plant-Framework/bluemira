@@ -843,8 +843,7 @@ def find_flux_surfaces_through_points(
     Vectorised version of
     :func:`~bluemira.equilibria.find.find_flux_surface_through_point`: the contour
     generator is built once and all the levels are contoured in one call, instead
-    of building a generator per point. (A candidate to move to
-    ``bluemira.equilibria.find``.)
+    of building a generator per point.
 
     Parameters
     ----------
