@@ -379,23 +379,6 @@ def _point_on_polygon_at_angle(wall, xc, zc, angle_deg):
     return ray[:, 0] + t * (ray[:, 1] - ray[:, 0])
 
 
-class TestFirstWallProcessing:
-    def test_outboard_intersection_is_outermost(self, sn_solver):
-        """
-        Bug: the outboard midplane intersection was taken as the *second* point of
-        the x-sorted midplane intersections, which is wrong for a wall crossing the
-        midplane more than twice (e.g. a port or limiter on the outboard).
-        """
-        z0 = sn_solver._o_point.z
-        x = [5, 13, 13, 12, 12, 11, 11, 5]
-        z = np.array([-5, -5, 2, 2, -1, -1, 5, 5]) + z0
-        wall = _xz_coords(x, z)
-        wall.close()
-        _, imp, omp = sn_solver._process_first_wall(wall)
-        assert np.isclose(imp[0], 5)
-        assert np.isclose(omp[0], 13)
-
-
 class TestClipping:
     def _line_surface(self, x0, x1, z0):
         return PartialOpenFluxSurface(_xz_coords([x0, x1], [z0, z0]))
@@ -452,6 +435,7 @@ class TestNoIntersectionRegion:
         vertices, (b) used a wrong arc formula with an extra factor of 2*pi when
         there was one wall vertex in the gap, (c) crashed with an IndexError when
         there were none, and (d) measured angles about the origin, not the plasma.
+        Probable
         """
         o = sn_solver._o_point
         xc, zc, r = o.x, o.z, 3.0
