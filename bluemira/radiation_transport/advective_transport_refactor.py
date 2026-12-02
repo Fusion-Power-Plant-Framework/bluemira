@@ -110,6 +110,7 @@ class ChargedParticleSolver:
         flux_surfaces:
             The list of partially open flux surfaces.
         """
+        raise NotImplementedError
 
     def analyse(self, first_wall: Coordinates):
         """
@@ -168,3 +169,4 @@ class ChargedParticleSolver:
         :
             The axes object on which the ChargedParticleSolver is plotted.
         """
+        raise NotImplementedError
