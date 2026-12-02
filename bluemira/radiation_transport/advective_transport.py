@@ -594,7 +594,7 @@ class ChargedParticleSolver:
             heat_flux_x_outb = []
         if len(x_in_inter) > 1:
             heat_flux_x_inb = miss_imp / inb_surf
-            heat_flux_x_outb = [heat_flux_x_outb] * len(x_in_inter)
+            heat_flux_x_inb = [heat_flux_x_inb] * len(x_in_inter)
         else:
             heat_flux_x_inb = []
 
