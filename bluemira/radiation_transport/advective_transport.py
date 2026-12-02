@@ -288,71 +288,41 @@ class ChargedParticleSolver:
         AdvectionTransportError
             If first wall has not been initialized
         """
-        # Get wall xyz array and angle on poloidal plane
-        xyz_wall = (
-            self.first_wall.xyz[:, self.first_wall.x >= self._o_point.x]
-            if lfs
-            else self.first_wall.xyz[:, self.first_wall.x <= self._o_point.x]
-        )
-        theta_wall = np.arctan2(xyz_wall[2], xyz_wall[0])
-
-        # Get angles of upper and lower intersection points closest to
+        # Get indices of upper and lower intersection points closest to
         # the OMP for LFS and the IMP for HFS
-        theta_lower = np.arctan2(z_down_inter, x_down_inter)
-        theta_upper = np.arctan2(z_up_inter, x_up_inter)
-        theta_max_lower = min(theta_lower, key=abs) if lfs else max(theta_lower, key=abs)
-        theta_max_upper = min(theta_upper, key=abs) if lfs else max(theta_upper, key=abs)
-
-        # xyz of wall points that fall between the upper an lower
-        # intersections at the midplane
-        xyz_wall_mp = xyz_wall[
-            :, (theta_wall < theta_max_upper) & (theta_wall > theta_max_lower)
-        ]
+        up_end_i = self.first_wall.argmin(np.array([x_up_inter[-1], 0, z_up_inter[-1]]))
+        down_end_i = self.first_wall.argmin(
+            np.array([x_down_inter[-1], 0, z_down_inter[-1]])
+        )
+        if up_end_i != down_end_i:
+            reg_i = np.nonzero(
+                (self.first_wall.z < self.first_wall.z[up_end_i])
+                & (self.first_wall.z > self.first_wall.z[down_end_i])
+                & (
+                    (self.first_wall.x > self._o_point.x)
+                    if lfs
+                    else (self.first_wall.x < self._o_point.x)
+                )
+            )[0]
+            x_reg_inter = self.first_wall.x[reg_i]
+            z_reg_inter = self.first_wall.z[reg_i]
+        else:
+            reg_i = None
+            x_reg_inter = np.array([])
+            z_reg_inter = np.array([])
 
         # If there are multiple points on the wall then
         # calculate the length
-        if len(xyz_wall_mp[0]) > 1:
-            ds = np.sqrt(np.diff(xyz_wall_mp[0]) ** 2 + np.diff(xyz_wall_mp[2]) ** 2)
+        if len(x_reg_inter) > 1:
+            ds = np.sqrt(np.diff(x_reg_inter) ** 2 + np.diff(z_reg_inter) ** 2)
             length = np.sum(ds)
-            return xyz_wall_mp[0], xyz_wall_mp[2], float(length)
+            return x_reg_inter, z_reg_inter, float(length)
 
-        # If the first intersection for the lower and upper flux is the same point
-        # then use the angle between the two points closest to the the intersection
-        def next_intersection(theta, theta_max):
-            idx = np.argmin(np.abs(theta - theta_max))
-            if idx == 0:
-                return idx + 1
-            return idx - 1
-
-        if np.isclose(np.abs(theta_max_lower), np.abs(theta_max_upper)):
-            theta_max_lower = theta_lower[
-                next_intersection(theta_lower, theta_max_lower)
-            ]
-            theta_max_upper = theta_upper[
-                next_intersection(theta_upper, theta_max_upper)
-            ]
-
-        # If there one or less point on the wall then find the
-        # approximate distance along the wall between the intersections.
-        # Assume an ~ arc.
-        length = (
-            (theta_max_upper - theta_max_lower)
-            * 2
-            * np.pi
-            * x_up_inter[theta_upper == theta_max_upper]
-        )
-        if len(xyz_wall_mp[0]) > 0:
-            return xyz_wall_mp[0], xyz_wall_mp[2], length.item()
-
-        # and if there are no wall points between intersections...
-        lower_idx = np.nonzero(xyz_wall[2] < 0)[0][
-            np.argmax(xyz_wall[2, xyz_wall[2] < 0])
-        ]
-        upper_idx = np.nonzero(xyz_wall[2] > 0)[0][
-            np.argmin(xyz_wall[2, xyz_wall[2] > 0])
-        ]
-        mid_point = 0.5 * (xyz_wall[:, lower_idx] + xyz_wall[:, upper_idx])
-        return mid_point[0], mid_point[2], length.item()
+        # Otherwise, return nothing, this will remove
+        # any single point cases as well.
+        # Will assume for now that we have dialled up the dx_mp to
+        # get a high discretisation, so this HF should not matter.
+        return np.array([]), np.array([]), 0.0
 
     def analyse(self, first_wall: Coordinates):
         """
@@ -476,9 +446,11 @@ class ChargedParticleSolver:
         outb_surf = outb_length * 2 * np.pi * self.omp_int[0]
 
         # Calculating mid-outboard and mid-inboard heat flux
-        heat_flux_x_outb = miss_omp / outb_surf
-        if hasattr(x_out_inter, "__len__"):
+        if len(x_out_inter) > 1:
+            heat_flux_x_outb = miss_omp / outb_surf
             heat_flux_x_outb = [heat_flux_x_outb] * len(x_out_inter)
+        else:
+            heat_flux_x_outb = []
 
         bluemira_print(
             "Charged Particle Solver Power Summary\n"
@@ -497,11 +469,7 @@ class ChargedParticleSolver:
         return (
             np.concatenate([np.atleast_1d(x_out_inter), x_lfs_inter, x_hfs_inter]),
             np.concatenate([np.atleast_1d(z_out_inter), z_lfs_inter, z_hfs_inter]),
-            np.concatenate([
-                np.atleast_1d(heat_flux_x_outb),
-                heat_flux_lfs,
-                heat_flux_hfs,
-            ]),
+            np.concatenate([heat_flux_lfs, heat_flux_hfs]),
         )
 
     def _analyse_DN(self) -> tuple[np.ndarray, ...]:  # noqa: PLR0914
@@ -619,8 +587,16 @@ class ChargedParticleSolver:
         inb_surf = inb_length * 2 * np.pi * self.imp_int[0]
 
         # Calculating mid-outboard and mid-inboard heat flux
-        heat_flux_x_outb = miss_omp / outb_surf
-        heat_flux_x_inb = miss_imp / inb_surf
+        if len(x_out_inter) > 1:
+            heat_flux_x_outb = miss_omp / outb_surf
+            heat_flux_x_outb = [heat_flux_x_outb] * len(x_out_inter)
+        else:
+            heat_flux_x_outb = []
+        if len(x_in_inter) > 1:
+            heat_flux_x_inb = miss_imp / inb_surf
+            heat_flux_x_inb = [heat_flux_x_inb] * len(x_in_inter)
+        else:
+            heat_flux_x_inb = []
 
         bluemira_print(
             "Charged Particle Solver Power Summary\n"
@@ -641,11 +617,6 @@ class ChargedParticleSolver:
             "OB surface area with no flux intersections for"
             f"perpendicular deposition = {outb_surf} m^2\n"
         )
-
-        if hasattr(x_out_inter, "__len__"):
-            heat_flux_x_outb = [heat_flux_x_outb] * len(x_out_inter)
-        if hasattr(x_in_inter, "__len__"):
-            heat_flux_x_inb = [heat_flux_x_inb] * len(x_in_inter)
 
         return (
             np.concatenate([
