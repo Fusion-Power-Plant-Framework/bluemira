@@ -29,6 +29,7 @@ import openmc
 from matplotlib.figure import Figure
 
 from bluemira.base.constants import raw_uc
+from bluemira.base.look_and_feel import bluemira_print
 from bluemira.base.parameter_frame import ParameterFrame, make_parameter_frame
 from bluemira.base.tools import _timing
 from bluemira.codes.interface import (
@@ -299,6 +300,13 @@ class OpenMCBaseSetup(CodesSetup, ABC):
         )
         settings.particles = runtime_params.particles
         settings.source, source_rate, source_t_rate = self.source(eq, source_params)
+
+        bluemira_print(
+            "Neutron source normalisation:\n"
+            f"Neutron source rate: {source_rate:.4e} neutrons/s\n"
+            f"D-T reaction rate: {source_t_rate:.4e} reactions/s"
+        )
+
         settings.batches = int(runtime_params.batches)
         settings.photon_transport = runtime_params.photon_transport
         settings.electron_treatment = runtime_params.electron_treatment
