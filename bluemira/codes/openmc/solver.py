@@ -29,7 +29,6 @@ import openmc
 from matplotlib.figure import Figure
 
 from bluemira.base.constants import raw_uc
-from bluemira.base.look_and_feel import bluemira_print
 from bluemira.base.parameter_frame import ParameterFrame, make_parameter_frame
 from bluemira.base.tools import _timing
 from bluemira.codes.interface import (
@@ -225,6 +224,8 @@ class OpenMCBaseSetup(CodesSetup, ABC):
         self._source_rate = 1.0
         self._source_triton_rate = 1.0
         self.materials = materials
+        # Keep original tokamak_neutron_source saved as well
+        self.tokamak_neutron_source = None
 
     def _base_setup(
         self,
@@ -299,13 +300,13 @@ class OpenMCBaseSetup(CodesSetup, ABC):
             debug=debug,
         )
         settings.particles = runtime_params.particles
-        settings.source, source_rate, source_t_rate = self.source(eq, source_params)
 
-        bluemira_print(
-            "Neutron source normalisation:\n"
-            f"Neutron source rate: {source_rate:.4e} neutrons/s\n"
-            f"D-T reaction rate: {source_t_rate:.4e} reactions/s"
-        )
+        # Save the tokamak neutron source object as well
+        self.tokamak_neutron_source = self.source(eq, source_params)
+
+        settings.source = self.tokamak_neutron_source.to_openmc_source()
+        source_rate = self.tokamak_neutron_source.source_rate
+        source_t_rate = self.tokamak_neutron_source.source_T_rate
 
         settings.batches = int(runtime_params.batches)
         settings.photon_transport = runtime_params.photon_transport
@@ -1108,7 +1109,8 @@ class OpenMCmcioCSGNeutronicsSolver(OpenMCNeutronicsSolver):
                     "total_power": "total_power",
                     "volume_averaged_flux": "total_neutron_flux",
                     # "total_flux": "total_neutron_flux",
-                }
+                },
+                tokamak_source=self._setup.tokamak_neutron_source,
             )
 
         return outputs

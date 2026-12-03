@@ -34,11 +34,13 @@ from bluemira.utilities.tools import numpy_to_vtk
 if TYPE_CHECKING:
     import numpy.typing as npt
     import pandas as pd
+    from tokamak_neutron_source import TokamakNeutronSource
 
     from bluemira.codes.openmc.make_csg import CellStage
     from bluemira.radiation_transport.neutronics.zero_d_neutronics import (
         ZeroDNeutronicsResult,
     )
+
 
 MEAN_W = "mean(W)"
 FLUX_UNIT = "flux (m^-2)"
@@ -931,7 +933,9 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
 
         bluemira_print(f"Saved: {png_file}")
 
-    def plot_neutronics_outputs(self, tally_names: dict):
+    def plot_neutronics_outputs(
+        self, tally_names: dict, tokamak_source: TokamakNeutronSource | None = None
+    ):
         """
         Generate XZ plots for selected neutronics tallies.
 
@@ -942,6 +946,24 @@ class OpenMCmcioCSGResult(OpenMCResultBase):
         FileNotFoundError
             If OpenMC fails to create the geometry plot.
         """
+        if tokamak_source is not None:
+            output_dir = self.statepoint_file.parent
+            output_dir.mkdir(parents=True, exist_ok=True)
+            fig, _ = tokamak_source.plot()
+            fig.tight_layout()
+            fig.savefig(
+                f"{output_dir}/tokamak_neutron_source.png", dpi=300, bbox_inches="tight"
+            )
+
+            bluemira_print(
+                f"Neutron production rate: {tokamak_source.source_rate:.4e} neutrons/s"
+            )
+            bluemira_print(
+                f"Tritium consumption rate (D-T reaction rate): "
+                f"{tokamak_source.source_T_rate:.4e} reactions/s"
+            )
+            plt.show()
+
         with openmc.StatePoint(str(self.statepoint_file)) as sp:
             for plot_name, tally_name in tally_names.items():
                 tally = sp.get_tally(name=tally_name)
