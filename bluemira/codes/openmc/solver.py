@@ -140,6 +140,7 @@ class OpenMCSimulationRuntimeParameters:
     rel_max_lost_particles: float = 1e-6
     max_lost_particles: int = 10
     tally_mesh_size: Sequence[float] = (100, 100, 100)
+    threads: int | None = None
 
 
 # Signature for a function that creates an OpenMC neutron source
@@ -172,6 +173,7 @@ class OpenMCBuildConfig(TypedDict, total=False):
     rel_max_lost_particles: float
     max_lost_particles: int
     tally_mesh_size: tuple[int, int, int]
+    threads: int | None
 
 
 @dataclass
@@ -514,7 +516,13 @@ class OpenMCRun(CodesTask):
         )(openmc_exec="openmc", **kwargs)
 
     def run(
-        self, run_mode, model: openmc.Model, _config: SourceInfo, *, debug: bool = False
+        self,
+        run_mode,
+        model: openmc.Model,
+        _config: SourceInfo,
+        *,
+        debug: bool = False,
+        threads: int | None = None,
     ):
         """Run stage for run task"""
         folder = run_mode.name.lower()
@@ -532,7 +540,7 @@ class OpenMCRun(CodesTask):
             tracks=False,
             mpi_args=None,
             event_based=False,
-            threads=None,
+            threads=threads,
         )
 
     def plot(self, run_mode, model: openmc.Model, config: PlotConfig, **_kwargs):
@@ -765,7 +773,9 @@ class OpenMCNeutronicsSolver(CodesSolver, ABC):
                 debug=debug,
             )
         if run := self._get_execution_method(self._run, run_mode):
-            result = run(run_mode, model, config, debug=debug)
+            result = run(
+                run_mode, model, config, debug=debug, threads=runtime_params.threads
+            )
         if teardown := self._get_execution_method(self._teardown, run_mode):
             result = teardown(self._setup.universe, config, result)
         return cast("NeutronicsRunResult", result)
