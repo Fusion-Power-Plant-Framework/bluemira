@@ -69,7 +69,7 @@ dev = [
     "sphinx_copybutton",
     "sphinx-rtd-theme>=2.0.0",
     "sybil",
-    "ty==0.0.112",
+    "ty==1.1.0",
 ]
 examples = ["notebook", "jupytext", "rich[jupyter]", "jupyter-cadquery>=5", "pyvista[jupyter]"]
 pinned = [
