@@ -293,7 +293,6 @@ class OpenMCBaseSetup(CodesSetup, ABC):
         tally_function,
         *,
         debug: bool = False,
-        save_all_statepoints: bool = False,
     ) -> tuple[openmc.Model, SourceInfo]:
         """Run stage for setup openmc"""
         settings = self._base_setup(
@@ -314,9 +313,6 @@ class OpenMCBaseSetup(CodesSetup, ABC):
         settings.batches = int(runtime_params.batches)
         settings.photon_transport = runtime_params.photon_transport
         settings.electron_treatment = runtime_params.electron_treatment
-        if save_all_statepoints:
-            # Useful for debugging e.g. if openmc runs for a long time
-            settings.statepoint = {"batches": list(range(1, runtime_params.batches + 1))}
 
         model = self._create_model(settings)
 
@@ -1006,7 +1002,6 @@ class OpenMCmcioCSGSetup(OpenMCBaseSetup, ABC):
         tally_function,
         *,
         debug: bool = False,
-        save_all_statepoints: bool = True,
     ) -> tuple[openmc.Model, SourceInfo]:
         """
         Run the OpenMC MCIO CSG setup.
@@ -1028,13 +1023,7 @@ class OpenMCmcioCSGSetup(OpenMCBaseSetup, ABC):
             source_params,
             tally_function,
             debug=debug,
-            save_all_statepoints=False,
         )
-
-        if save_all_statepoints:
-            model.settings.statepoint = {
-                "batches": list(range(1, int(runtime_params.batches) + 1))
-            }
 
         return model, source_info
 
