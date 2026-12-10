@@ -158,8 +158,13 @@ class TestEqAnalysis:
         assert isinstance(plot_8, EqSummary)
         assert isinstance(plot_9, Axes)
         assert isinstance(plot_10a, Figure)
+        # 2 axes returned, check they are both correct type
+        assert [isinstance(axs_10b, Axes) for axs_10b in plot_10b]
         assert isinstance(plot_11a, Figure)
+        assert isinstance(plot_11b, Axes)
         assert isinstance(plot_10c, Figure)
+        # 2 axes returned, check they are both correct type
+        assert [isinstance(axs_10d, Axes) for axs_10d in plot_10d]
         assert isinstance(plot_12_1, Axes)
         assert isinstance(plot_12_2, list)
         assert isinstance(plot_12_3[0], Coordinates)
