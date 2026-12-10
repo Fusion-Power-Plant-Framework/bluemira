@@ -194,6 +194,9 @@ class EqDiagnosticOptions:
     plot_name: str = "default_0"
     folder: str | PathLike | None = None
     save: bool = False
+    reference_lcfs_colour: str | None = None
+    lcfs_colour: str | None = None
+    linewidth: float | None = None
 
     def __post_init__(self):
         """Post init folder definition"""

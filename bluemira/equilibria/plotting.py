@@ -894,6 +894,18 @@ class EquilibriumComparisonBasePlotter(Plotter):
             bluemira_warn("Unable to plot reference LCFS")
             return
         x, z = ref_lcfs.xz
+        # If linewidth and reference lcfs colour are specified use these,
+        # otherwise use defaults
+        linewidth = (
+            PLOT_DEFAULTS["separatrix"]["linewidth"]
+            if self.diag_ops.linewidth is None
+            else self.diag_ops.linewidth
+        )
+        reference_lcfs_colour = (
+            "blue"
+            if self.diag_ops.reference_lcfs_colour is None
+            else self.diag_ops.reference_lcfs_colour
+        )
 
         if self.diag_ops.split_psi_plots is EqSubplots.XZ_COMPONENT_PSI:
             ax = cast("list[Axes]", self.ax)
@@ -901,8 +913,8 @@ class EquilibriumComparisonBasePlotter(Plotter):
                 ax[i].plot(
                     x,
                     z,
-                    color="blue",
-                    linewidth=PLOT_DEFAULTS["separatrix"]["linewidth"],
+                    color=reference_lcfs_colour,
+                    linewidth=linewidth,
                     zorder=9,
                     linestyle="--",
                     label=ref_lcfs_label,
@@ -911,8 +923,8 @@ class EquilibriumComparisonBasePlotter(Plotter):
             cast("Axes", self.ax).plot(
                 x,
                 z,
-                color="blue",
-                linewidth=PLOT_DEFAULTS["separatrix"]["linewidth"],
+                color=reference_lcfs_colour,
+                linewidth=linewidth,
                 zorder=9,
                 linestyle="--",
                 label=ref_lcfs_label,
@@ -931,6 +943,18 @@ class EquilibriumComparisonBasePlotter(Plotter):
             bluemira_warn("Unable to plot LCFS")
             return
         x, z = lcfs.xz
+        # If linewidth and lcfs colour are specified use these,
+        # otherwise use defaults
+        linewidth = (
+            PLOT_DEFAULTS["separatrix"]["linewidth"]
+            if self.diag_ops.linewidth is None
+            else self.diag_ops.linewidth
+        )
+        lcfs_colour = (
+            PLOT_DEFAULTS["separatrix"]["color"]
+            if self.diag_ops.lcfs_colour is None
+            else self.diag_ops.lcfs_colour
+        )
 
         if self.diag_ops.split_psi_plots is EqSubplots.XZ_COMPONENT_PSI:
             ax = cast("list[Axes]", self.ax)
@@ -938,19 +962,14 @@ class EquilibriumComparisonBasePlotter(Plotter):
                 ax[i].plot(
                     x,
                     z,
-                    color=PLOT_DEFAULTS["separatrix"]["color"],
-                    linewidth=PLOT_DEFAULTS["separatrix"]["linewidth"],
+                    color=lcfs_colour,
+                    linewidth=linewidth,
                     zorder=9,
                     label=lcfs_label,
                 )
         else:
             cast("Axes", self.ax).plot(
-                x,
-                z,
-                color=PLOT_DEFAULTS["separatrix"]["color"],
-                linewidth=PLOT_DEFAULTS["separatrix"]["linewidth"],
-                zorder=9,
-                label=lcfs_label,
+                x, z, color=lcfs_colour, linewidth=linewidth, zorder=9, label=lcfs_label
             )
 
     def plot_psi_coilset(self, grid: Grid | None = None, **kwargs):
