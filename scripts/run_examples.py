@@ -99,6 +99,12 @@ def run_example(file_path: str) -> bool:
     source = Path(file_path).read_text()
     try:
         exec(compile(source, file_path, "exec"), globals())  # noqa: S102
+    except SystemExit as e:
+        if e.code is None or e.code == 0:
+            print(f"Skipped {file_path}", flush=True)
+            return True
+        print(f"{file_path}: exited with {e.code}", file=sys.stderr)
+        return False
     except Exception as e:  # noqa: BLE001
         print(e, file=sys.stderr)
         return False

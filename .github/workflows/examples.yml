@@ -23,6 +23,7 @@ jobs:
         os: ["ubuntu-latest"]
         python-version: ["3.11", "3.12"]
         process-version: ["v3.4.1"]
+        backend: ["cadquery"]
 
       fail-fast: false
     runs-on: ${{ matrix.os }}
@@ -56,6 +57,7 @@ jobs:
           # requires plasmod
           # not an example
           # needs improvement #2999
+          export BLUEMIRA_GEOMETRY_BACKEND=${{ matrix.backend }}
           python ./scripts/run_examples.py \
             -e 'plasmod_example' \
             -e 'equilibria/fem_fixed_boundary' \
