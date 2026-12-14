@@ -1528,7 +1528,7 @@ def slice_shape(shape: BluemiraWire, plane: BluemiraPlane) -> np.ndarray | None:
 @overload
 def slice_shape(
     shape: BluemiraGeo, plane: BluemiraPlane
-) -> np.ndarray | list[BluemiraWire] | None: ...
+) -> list[BluemiraWire] | None: ...
 def slice_shape(
     shape: BluemiraGeo, plane: BluemiraPlane
 ) -> np.ndarray | list[BluemiraWire] | None:
