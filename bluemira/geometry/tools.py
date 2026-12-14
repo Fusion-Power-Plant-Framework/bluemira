@@ -19,7 +19,7 @@ import operator
 from collections.abc import Callable, Iterable, Sequence
 from enum import Enum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, overload
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
 
 import numba as nb
 import numpy as np
@@ -48,6 +48,9 @@ if TYPE_CHECKING:
     from bluemira.geometry.plane import BluemiraPlane
 
 CurveType = cadapi.CurveType
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 @cadapi.catch_caderr(GeometryError)
@@ -225,7 +228,10 @@ def log_geometry_on_failure(func):
     return wrapper
 
 
-def fallback_to(fallback_func, exception):
+def fallback_to(
+    fallback_func: Callable[_P, _R],
+    exception: type[Exception] | tuple[type[Exception], ...],
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """
     Decorator for a fallback to an alternative geometry operation.
 
@@ -235,16 +241,18 @@ def fallback_to(fallback_func, exception):
         Decorator for fallback function.
     """
 
-    def decorator(func):
-        def wrapper(*args, **kwargs):
+    def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             try:
                 return func(*args, **kwargs)
             except exception:
                 if not kwargs.get("allow_fallback", True):
                     raise
-                bluemira_warn(
-                    f"{func.__name__} failed, falling back to {fallback_func.__name__}."
+                func_name = getattr(func, "__name__", type(func).__name__)
+                fallback_name = getattr(
+                    fallback_func, "__name__", type(fallback_func).__name__
                 )
+                bluemira_warn(f"{func_name} failed, falling back to {fallback_name}.")
                 return fallback_func(*args, **kwargs)
 
         return wrapper
@@ -1520,7 +1528,7 @@ def slice_shape(shape: BluemiraWire, plane: BluemiraPlane) -> np.ndarray | None:
 @overload
 def slice_shape(
     shape: BluemiraGeo, plane: BluemiraPlane
-) -> np.ndarray | list[BluemiraWire] | None: ...
+) -> list[BluemiraWire] | None: ...
 def slice_shape(
     shape: BluemiraGeo, plane: BluemiraPlane
 ) -> np.ndarray | list[BluemiraWire] | None:
