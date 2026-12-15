@@ -624,7 +624,7 @@ rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.5
+ruff==0.17.6
     # via bluemira (pyproject.toml)
 scikit-learn==1.9.1
     # via bluemira (pyproject.toml)
@@ -761,7 +761,7 @@ trame-vtklocal==1.8.1
     # via trame-pyvista
 trame-vuetify==3.3.0
     # via trame-pyvista
-ty==0.0.102
+ty==1.4.0
     # via bluemira (pyproject.toml)
 typeguard==4.6.0
     # via bluemira (pyproject.toml)
