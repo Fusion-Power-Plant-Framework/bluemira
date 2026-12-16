@@ -19,6 +19,8 @@ from bluemira.equilibria.find import (
     _in_plasma,
     find_LCFS_separatrix,
     find_first_closed_flux_surface_psi_n,
+    find_flux_surface_through_point,
+    find_flux_surfaces_through_points,
     find_local_minima,
     inv_2x2_matrix,
 )
@@ -417,3 +419,33 @@ class TestGetLegs:
 
     def assert_valid_leg(self, leg, x_point, rtol=1e-05):
         assert np.isclose(leg.z[0], x_point.z, rtol=rtol)
+
+
+EQ_PATH = get_bluemira_path("equilibria", subfolder="data")
+
+
+class TestFindFluxSurfacesThroughPoints:
+    @pytest.mark.parametrize("eq_name", ["EU-DEMO_EOF.json", "DN-DEMO_eqref.json"])
+    def test_matches_single_point_version(self, eq_name):
+        eq = Equilibrium.from_eqdsk(
+            Path(EQ_PATH, eq_name), from_cocos=3, qpsi_positive=False
+        )
+        psi = np.asarray(eq.psi())
+        xs = np.linspace(5, 14, 30)
+        zs = np.linspace(-3, 3, 30)
+        ps = eq.psi(xs, zs)
+        vectorised = find_flux_surfaces_through_points(eq.x, eq.z, psi, xs, zs, ps)
+        for x, z, p, surface in zip(xs, zs, ps, vectorised, strict=True):
+            np.testing.assert_array_equal(
+                surface, find_flux_surface_through_point(eq.x, eq.z, psi, x, z, p)
+            )
+
+    def test_no_contour_gives_none(self):
+        x, z = np.meshgrid(np.linspace(0, 1, 5), np.linspace(0, 1, 5), indexing="ij")
+        psi = x + z
+        out = find_flux_surfaces_through_points(
+            x, z, psi, [0.5, 0.5], [0.5, 0.5], [1.0, 10.0]
+        )
+        assert out[0] is not None
+        assert out[1] is None
+        assert find_flux_surfaces_through_points(x, z, psi, [], [], []) == []

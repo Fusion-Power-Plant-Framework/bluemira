@@ -558,6 +558,40 @@ def get_contours(
     return cast("list[npt.NDArray]", con_gen.lines(value)[0])
 
 
+def get_multiple_contours(
+    x: npt.NDArray, z: npt.NDArray, array: npt.NDArray, values: npt.ArrayLike
+) -> list[list[npt.NDArray]]:
+    """
+    Get the contours of many values in continuous array.
+
+    Vectorised version of :func:`~bluemira.equilibria.find.get_contours`: the contour
+    generator is built once and all the values are contoured in one call.
+
+    Parameters
+    ----------
+    x:
+        The x value array
+    z:
+        The z value array
+    array:
+        The value array
+    values:
+        The values of the desired contours in the array
+
+    Returns
+    -------
+    :
+        For each value, the list of arrays of value contour(s) in the array
+    """
+    con_gen = contour_generator(
+        x, z, array, name="mpl2014", line_type=LineType.SeparateCode
+    )
+    return [
+        cast("list[npt.NDArray]", lines[0])
+        for lines in con_gen.multi_lines(np.atleast_1d(values))
+    ]
+
+
 def find_flux_surfs(
     x: npt.NDArray,
     z: npt.NDArray,
@@ -793,6 +827,61 @@ def find_flux_surface_through_point(
     error = [f_min(*group.T) for group in flux_contours]
 
     return flux_contours[np.argmin(error)].T
+
+
+def find_flux_surfaces_through_points(
+    x: np.ndarray,
+    z: np.ndarray,
+    psi: np.ndarray,
+    points_x: np.ndarray,
+    points_z: np.ndarray,
+    points_psi: np.ndarray,
+) -> list[np.ndarray | None]:
+    """
+    Get the flux surfaces passing through many points.
+
+    Vectorised version of
+    :func:`~bluemira.equilibria.find.find_flux_surface_through_point`: the contour
+    generator is built once and all the levels are contoured in one call, instead
+    of building a generator per point.
+
+    Parameters
+    ----------
+    x:
+        The spatial x coordinates of the grid points [m]
+    z:
+        The spatial z coordinates of the grid points [m]
+    psi:
+        The poloidal magnetic flux map [V.s/rad]
+    points_x:
+        The radial coordinates of the points [m]
+    points_z:
+        The vertical coordinates of the points [m]
+    points_psi:
+        The magnetic flux at the points [V.s/rad]
+
+    Returns
+    -------
+    :
+        For each point, the coordinates (2, n) of the flux surface contour closest to
+        it, as returned by ``find_flux_surface_through_point``, or None if there is
+        no contour at that flux value.
+    """
+    points_x = np.atleast_1d(np.asarray(points_x, dtype=float))
+    points_z = np.atleast_1d(np.asarray(points_z, dtype=float))
+    levels = np.atleast_1d(np.asarray(points_psi, dtype=float))
+    if len(levels) == 0:
+        return []
+    out: list[np.ndarray | None] = []
+    for px, pz, lines in zip(
+        points_x, points_z, get_multiple_contours(x, z, psi, levels), strict=True
+    ):
+        if not lines:
+            out.append(None)
+            continue
+        error = [np.min(np.hypot(ln[:, 0] - px, ln[:, 1] - pz)) for ln in lines]
+        out.append(lines[int(np.argmin(error))].T)
+    return out
 
 
 def find_LCFS_separatrix(
