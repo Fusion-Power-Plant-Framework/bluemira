@@ -9,16 +9,21 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from matproplib.library.fluids import Void
 
+from bluemira.base.components import Component, PhysicalComponent
 from bluemira.base.error import ComponentError
 from bluemira.base.parameter_frame._parameter import Parameter
 from bluemira.base.reactor import ComponentManager, Reactor
+from bluemira.base.tools import CADConstructionType
 from bluemira.builders.plasma import Plasma, PlasmaBuilder, PlasmaBuilderParams
 from bluemira.builders.thermal_shield import VVTSBuilder
+from bluemira.builders.tools import apply_component_display_options
 from bluemira.geometry.base import BluemiraGeo
-from bluemira.geometry.tools import make_circle, make_polygon
+from bluemira.geometry.face import BluemiraFace
+from bluemira.geometry.tools import make_circle, make_polygon, revolve_shape
 
 REACTOR_NAME = "My Reactor"
 
@@ -218,7 +223,9 @@ class TestComponentMananger:
     def test_show_cad_ignores_void_by_default(self, dim, material_filter):
         p_comp = deepcopy(self.p_comp)
 
-        p_comp.get_component(dim).get_component("LCFS").material = test_void
+        # the plasma's 3D CAD is revolved from its xz view
+        view = "xz" if dim == "xyz" else dim
+        p_comp.get_component(view).get_component("LCFS").material = test_void
 
         plasma = Plasma(p_comp)
 
@@ -239,3 +246,85 @@ class TestComponentMananger:
     def test_plot_displays_all_components(self, dim):
         with patch("bluemira.display.plotter.BasePlotter.show"):
             self.plasma.plot(dim)
+
+
+# a square section, as a circle causes topological naming issue
+RING_SECTION = {"x": [4.5, 5.5, 5.5, 4.5], "z": [-0.5, -0.5, 0.5, 0.5]}
+# a 1 m^2 section 5 m from the axis, revolved through 360 degrees
+RING_VOLUME = 2 * np.pi * 5.0
+COLOUR = "#1a334c"  # (0.1, 0.2, 0.3)
+
+
+class FullRing(ComponentManager):
+    """A part built as a full ring in its xyz view, used as it is."""
+
+    @staticmethod
+    def cad_construction_type() -> CADConstructionType:
+        return CADConstructionType.NO_OP
+
+
+class RevolvedRing(ComponentManager):
+    """A part with only an xz view, revolved to make its 3D CAD."""
+
+    @staticmethod
+    def cad_construction_type() -> CADConstructionType:
+        return CADConstructionType.REVOLVE_XZ
+
+
+class SectorRing(ComponentManager):
+    """A part built as one sector in its xyz view, patterned to make its 3D CAD."""
+
+
+class RingReactor(Reactor):
+    full: FullRing
+    revolved: RevolvedRing
+    sector: SectorRing
+
+
+class TestShowCadConstructionType:
+    N_SECTORS = 4
+
+    def setup_method(self):
+        def ring(name: str, view: str, degree: float | None = None) -> Component:
+            section = BluemiraFace(make_polygon(RING_SECTION, closed=True))
+            shape = section if degree is None else revolve_shape(section, degree=degree)
+            part = PhysicalComponent(name, shape)
+            apply_component_display_options(part, color=COLOUR)
+            comp = Component(name)
+            Component(view, parent=comp, children=[part])
+            return comp
+
+        self.reactor = RingReactor("Rings", n_sectors=self.N_SECTORS)
+        self.reactor.full = FullRing(ring("full", "xyz", degree=360))
+        self.reactor.revolved = RevolvedRing(ring("revolved", "xz"))
+        self.reactor.sector = SectorRing(
+            ring("sector", "xyz", degree=360 / self.N_SECTORS)
+        )
+
+    def _shown(self, manager: ComponentManager, **construction_params):
+        with patch("bluemira.display.displayer.show_cad") as mock_show:
+            self.reactor.show_cad(
+                "xyz", {"with_components": [manager], **construction_params}
+            )
+        shapes, options, _ = mock_show.call_args[0]
+        if not isinstance(shapes, list):
+            shapes, options = [shapes], [options]
+        return shapes, options
+
+    @pytest.mark.parametrize(
+        ("manager", "n_solids"), [("full", 1), ("revolved", 1), ("sector", N_SECTORS)]
+    )
+    def test_show_cad_builds_each_part_by_its_construction_type(self, manager, n_solids):
+        shapes, options = self._shown(getattr(self.reactor, manager))
+
+        assert len(shapes) == n_solids
+        assert sum(s.volume for s in shapes) == pytest.approx(RING_VOLUME)
+        assert all(o.colour == COLOUR for o in options)
+
+    @pytest.mark.parametrize(
+        ("manager", "fraction"), [("full", 1), ("revolved", 0.5), ("sector", 0.5)]
+    )
+    def test_show_cad_n_sectors_follows_the_construction_type(self, manager, fraction):
+        shapes, _ = self._shown(getattr(self.reactor, manager), n_sectors=2)
+
+        assert sum(s.volume for s in shapes) == pytest.approx(fraction * RING_VOLUME)
