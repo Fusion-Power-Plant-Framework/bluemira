@@ -317,6 +317,40 @@ def circular_pattern_xyz_components(
     return comp
 
 
+def _revolve_xz_views(comp: Component, degree: float) -> Component:
+    """
+    Turn the xz views of a copied component tree into xyz views, by revolving
+    their shapes about the z axis.
+
+    Parameters
+    ----------
+    comp:
+        Copied component tree whose xz views to revolve; it is changed in place
+    degree:
+        Degree of the revolution
+
+    Returns
+    -------
+    :
+        The component, its xz views renamed xyz and their shapes revolved
+
+    Raises
+    ------
+    ValueError
+        If no xz components are found in the component.
+    """
+    xzs = comp.get_component("xz", first=False)
+    if xzs is None:
+        raise ValueError("No xz components found in the component")
+    xzs = [xzs] if isinstance(xzs, Component) else xzs
+    for xz in xzs:
+        xz.name = "xyz"
+        for leaf in xz.leaves:
+            if isinstance(leaf, PhysicalComponent):
+                leaf.shape = revolve_shape(leaf.shape, degree=degree)
+    return comp
+
+
 def copy_and_filter_component(
     comp: Component, dim: str, component_filter: Callable[[Component], bool] | None
 ) -> Component:
@@ -558,8 +592,11 @@ def build_comp_manager_show_cad_tree(
     construction_params: ConstructionParamValues,
 ) -> Component:
     """
-    Build the CAD of the component manager's components
-    and save the CAD to a file.
+    Build the CAD of the component manager's components for showing.
+
+    In 3D the CAD is built by the manager's construction type, as it is
+    for saving: revolved from the xz view, patterned from the xyz view,
+    or the xyz view as it is.
 
     Parameters
     ----------
@@ -578,16 +615,28 @@ def build_comp_manager_show_cad_tree(
     component_filter = construction_params.component_filter
 
     manager_comp: Component = comp_manager.component()
-    filtered_comp = copy_and_filter_component(manager_comp, dim, component_filter)
 
     if dim == "xyz":
         tot_secs = construction_params.total_sectors
         n_secs = construction_params.n_sectors
         sec_degrees = int((360 / tot_secs) * n_secs)
 
-        filtered_comp = circular_pattern_xyz_components(
-            filtered_comp, n_secs, degree=sec_degrees
-        )
+        construction_type = comp_manager.cad_construction_type()
+        if construction_type is CADConstructionType.REVOLVE_XZ:
+            filtered_comp = _revolve_xz_views(
+                copy_and_filter_component(manager_comp, "xz", component_filter),
+                degree=sec_degrees,
+            )
+        else:
+            filtered_comp = copy_and_filter_component(
+                manager_comp, "xyz", component_filter
+            )
+            if construction_type is CADConstructionType.PATTERN_RADIAL:
+                filtered_comp = circular_pattern_xyz_components(
+                    filtered_comp, n_secs, degree=sec_degrees
+                )
+    else:
+        filtered_comp = copy_and_filter_component(manager_comp, dim, component_filter)
 
     return_comp = Component(name=manager_comp.name)
     return_comp.children = [filtered_comp]
