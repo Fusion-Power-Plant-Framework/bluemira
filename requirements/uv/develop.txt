@@ -406,7 +406,7 @@ rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.5
+ruff==0.17.8
     # via bluemira (pyproject.toml)
 scikit-learn==1.9.1
     # via bluemira (pyproject.toml)
@@ -479,7 +479,7 @@ traitlets==5.16.1
     #   matplotlib-inline
     #   nbclient
     #   nbformat
-ty==0.0.102
+ty==1.1.0
     # via bluemira (pyproject.toml)
 typeguard==4.6.0
     # via bluemira (pyproject.toml)

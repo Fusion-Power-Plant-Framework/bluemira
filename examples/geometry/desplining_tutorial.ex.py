@@ -435,7 +435,6 @@ plt.show()
 # repaired XZ face 1 whose boundary now follows that of
 # face 2 along the overlapping region.
 # %%
-# %%
 face_1_repaired = repair_overlapping_geos(face_1_desplined, [face_2_desplined])
 
 fig = plt.figure(figsize=(16, 6))
@@ -509,8 +508,6 @@ plt.show()
 # For now, this totally depends on the user and which face they want to
 # give priority to. In the neutronics module examples, we will discuss this in
 # more detail and look at how to decide which face should be repaired.
-# %%
-
 # %% [markdown]
 # ## Toy Model - 3 (Two faces touching each other, and desplining creates a gap)
 #
