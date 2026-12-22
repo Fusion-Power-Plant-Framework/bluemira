@@ -248,7 +248,7 @@ dpsi_dz_up = DPsiDxConstraint(R_0 - delta_u * a, kappa_u * a, 0.0)
 current_opt_problem = UnconstrainedTikhonovCurrentGradientCOP(
     eq, MagneticConstraintSet([isoflux, x_point, dpsi_dx_in, dpsi_dz_up]), gamma=1e-7
 )
-diagnostic_plotting = PicardDiagnosticOptions(plot=PicardDiagnostic.EQ)
+diagnostic_plotting = PicardDiagnosticOptions(plot=PicardDiagnostic.EQ_AND_CONVERGENCE)
 program = PicardIterator(
     current_opt_problem,
     convergence=DudsonConvergence(1e-3),

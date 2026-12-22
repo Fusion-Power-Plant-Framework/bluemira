@@ -43,7 +43,7 @@ import numpy as np
 
 from bluemira.base.file import get_bluemira_path
 from bluemira.equilibria.analysis import EqAnalysis
-from bluemira.equilibria.diagnostics import EqDiagnosticOptions, EqSubplots, PsiPlotType
+from bluemira.equilibria.diagnostics import EqDiagnosticOptions, EqSubplots, PicardDiagnostic, PicardDiagnosticOptions, PsiPlotType
 from bluemira.equilibria.equilibrium import Equilibrium
 from bluemira.equilibria.find_legs import LegFlux
 from bluemira.equilibria.optimisation.constraints import (
@@ -204,6 +204,7 @@ program = PicardIterator(
     th_move_legs,
     fixed_coils=True,
     convergence=DudsonConvergence(limit=1e-3),
+    diagnostic_plotting = PicardDiagnosticOptions(plot=PicardDiagnostic.EQ_AND_CONVERGENCE),
     relaxation=0.2,
     maxiter=30,
     check_constraints=True,
