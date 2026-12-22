@@ -132,8 +132,18 @@ class ConvergenceCriterion(ABC):
         if ax is None:
             _f, ax = plt.subplots()
         rl = self.relax_steps + 1
-        ax.semilogy([0, len(self.progress) // rl], [self.limit, self.limit])
-        ax.semilogy(np.arange(len(self.progress)) / rl, self.progress)
+        ax.semilogy(
+            [0, len(self.progress) // rl],
+            [self.limit, self.limit],
+            linewidth=2.0,
+        )
+        ax.semilogy(
+            np.arange(len(self.progress)) / rl,
+            self.progress,
+            "-o",
+            ms=3,
+            linewidth=0.5,
+        )
         ax.grid(visible=True, which="both")
         ax.set_xlabel("Iterations [n]")
         ax.set_ylabel(self.math_string)
