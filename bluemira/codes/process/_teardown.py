@@ -9,10 +9,11 @@ PROCESS teardown functions
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
+from bluemira.base.constants import raw_uc
 from bluemira.base.look_and_feel import bluemira_print, bluemira_warn
 from bluemira.codes.error import CodesError
 from bluemira.codes.interface import CodesTeardown
@@ -48,7 +49,7 @@ class Teardown(CodesTeardown):
         super().__init__(params, PROCESS_NAME)
         self.run_directory = run_directory
         self.read_directory = read_directory
-        self._mfile_wrapper: _MFileWrapper = None
+        self._mfile_wrapper: _MFileWrapper | None = None
         self.ordered_radial_build = {}
 
     def run(self):
@@ -143,7 +144,7 @@ class Teardown(CodesTeardown):
             outputs.append(value)
         return outputs
 
-    def _load_mfile(self, path: str, *, recv_all: bool):
+    def _load_mfile(self, path: str | Path, *, recv_all: bool):
         """
         Load the MFile at the given path, and update this object's
         params with the MFile's values.
@@ -154,10 +155,33 @@ class Teardown(CodesTeardown):
         ``recv == True``.
         """
         mfile = self._read_mfile(path)
+        self._warn_on_input_discontinuity(mfile.data, path)
         self._update_params_with_outputs(mfile.data, recv_all=recv_all)
         self.ordered_radial_build = mfile.ordered_radial_build
 
-    def _read_mfile(self, path: str):
+    def _warn_on_input_discontinuity(self, outputs: dict[str, Any], path: str | Path):
+        """
+        Warn if the MFile's value of an input that PROCESS does not change
+        differs from the bluemira parameter's value: the MFile was then not
+        run with this design's inputs (e.g. one from another design, read in
+        'read' mode).
+        """
+        for bm_name in CONTINUITY_CHECKED_INPUTS:
+            mapping = self.params.mappings[bm_name]
+            output_value = outputs.get(mapping.out_name)
+            param = getattr(self.params, bm_name)
+            if output_value is None or param.value is None:
+                continue
+            if mapping.unit is not None:
+                output_value = raw_uc(output_value, mapping.unit, param.unit)
+            if not np.isclose(output_value, param.value):
+                bluemira_warn(
+                    f"{bm_name} is {param.value} in bluemira but {output_value} in "
+                    f"the {self._name} output '{path}': the output was not run "
+                    f"with bluemira's {bm_name}."
+                )
+
+    def _read_mfile(self, path: str | Path):
         """
         Read an MFile, applying the given mappings, and performing unit
         conversions.
@@ -167,7 +191,7 @@ class Teardown(CodesTeardown):
         return self._mfile_wrapper
 
     def _get_output_or_raise(
-        self, external_outputs: dict[str, Any], parameter_name: str
+        self, external_outputs: dict[str, Any], parameter_name: str | None
     ):
         output_value = external_outputs.get(parameter_name)
 
@@ -176,7 +200,7 @@ class Teardown(CodesTeardown):
 
         # The parameter may have become obsolete,
         # try to update the name and check again
-        updated_parameter_name = update_obsolete_vars(parameter_name)
+        updated_parameter_name = update_obsolete_vars(cast("str", parameter_name))
 
         # no update, not obsolete, just no value found
         if updated_parameter_name == parameter_name:
@@ -219,6 +243,11 @@ class Teardown(CodesTeardown):
         return output_value
 
 
+CONTINUITY_CHECKED_INPUTS = ("n_TF",)
+"""
+Inputs PROCESS does not change: its output must hold bluemira's value.
+"""
+
 ONLY_READ_FROM_FILE = (
     "dz_blkt_upper",
     "a_tf_wp_no_insulation",
@@ -238,7 +267,7 @@ class _MFileWrapper:
         Path to an MFile.
     """
 
-    def __init__(self, file_path: str, name: str = "PROCESS"):
+    def __init__(self, file_path: str | Path, name: str = "PROCESS"):
         if not Path(file_path).is_file():
             raise CodesError(f"Path '{file_path}' is not a file.")
         self._name = name
@@ -248,7 +277,7 @@ class _MFileWrapper:
         self.data = {}
         self.ordered_radial_build = {}
 
-    def read(self) -> dict:
+    def read(self) -> None:
         """
         Read the data from the PROCESS MFile.
 

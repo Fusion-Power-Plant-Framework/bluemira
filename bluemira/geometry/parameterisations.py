@@ -42,16 +42,12 @@ from bluemira.geometry.tools import (
     wire_closure,
 )
 from bluemira.geometry.wire import BluemiraWire
-from bluemira.utilities.opt_variables import (
-    OptVariable,
-    OptVariablesFrame,
-    VarDictT,
-    ov,
-)
+from bluemira.utilities.opt_variables import OptVariable, OptVariablesFrame, VarDictT, ov
 from bluemira.utilities.plot_tools import str_to_latex
+from bluemira.utilities.tools import cross_2d_3d
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Sequence
 
     from bluemira.magnetostatics.baseclass import CurrentSource, SourceGroup
 
@@ -114,11 +110,13 @@ class GeometryParameterisation(abc.ABC, Generic[OptVariablesFrameT]):
         if variables is None:
             variables = self.optvar_cls()
         elif isinstance(variables, dict):
-            variables = self.optvar_cls().update_from_dict(variables)
-        elif not isinstance(variables, type(self.optvar_cls)):
+            _vars = self.optvar_cls()
+            _vars.adjust_variables(variables, strict_bounds=False)
+            variables = _vars
+        elif not isinstance(variables, self.optvar_cls):
             bluemira_warn(
                 f"{self.name}: expected variables of type "
-                f"{type(self.optvar_cls)}, got {type(variables).__name__}. "
+                f"{self.optvar_cls}, got {type(variables).__name__}. "
                 "Using default values."
             )
             variables = self.optvar_cls()
@@ -650,7 +648,7 @@ class PrincetonD(GeometryParameterisation[PrincetonDOptVariables]):
 
     __slots__ = ()
     n_ineq_constraints: int = 1
-    optvar_cls: type[PrincetonDOptVariables] = PrincetonDOptVariables
+    optvar_cls: type[PrincetonDOptVariables] = PrincetonDOptVariables  # type: ignore[ty:incompatible-mutable-override]
 
     def create_shape(
         self, label: str = "", n_points: int = 2000, *, with_tangency: bool = False
@@ -728,7 +726,7 @@ class PrincetonD(GeometryParameterisation[PrincetonDOptVariables]):
 
 def _process_constant_tension_solver(
     solver, r, z, n_tf, tf_wp_width, tf_wp_depth
-) -> CurrentSource:
+) -> CurrentSource | SourceGroup:
     from bluemira.magnetostatics.biot_savart import BiotSavartFilament  # noqa: PLC0415
     from bluemira.magnetostatics.circuits import (  # noqa: PLC0415
         ArbitraryPlanarRectangularXSCircuit,
@@ -1099,17 +1097,15 @@ class TripleArcOptVaribles(OptVariablesFrame):
     sl: OptVariable = ov(
         "sl", 6.428, lower_bound=5, upper_bound=10, description="Straight length"
     )
-    # TODO @OceanNuclear: can we rename the radii f1 f2 to something like r1 r2?
-    # https://github.com/Fusion-Power-Plant-Framework/bluemira/issues/3827
-    f1: OptVariable = ov(
-        "f1",
+    r1: OptVariable = ov(
+        "r1",
         3,
         lower_bound=2,
         upper_bound=12,
         description="radii of top and bottom left arc [m]",
     )
-    f2: OptVariable = ov(
-        "f2",
+    r2: OptVariable = ov(
+        "r2",
         4,
         lower_bound=2,
         upper_bound=12,
@@ -1160,9 +1156,9 @@ class TripleArc(GeometryParameterisation[TripleArcOptVaribles]):
             Vertical offset from z=0 [m]
         sl: float
             Length of inboard straigh section [m]
-        f1: float
+        r1: float
             radii of top and bottom left arc [m]
-        f2: float
+        r2: float
             radii of top and bottom middle arc [m]
         a1: float
             top left and bottom left arc angle [degrees]
@@ -1173,7 +1169,7 @@ class TripleArc(GeometryParameterisation[TripleArcOptVaribles]):
 
     __slots__ = ()
     n_ineq_constraints: int = 1
-    optvar_cls: type[TripleArcOptVaribles] = TripleArcOptVaribles
+    optvar_cls: type[TripleArcOptVaribles] = TripleArcOptVaribles  # type: ignore[ty:incompatible-mutable-override]
 
     def f_ineq_constraint(self) -> npt.NDArray[np.float64]:
         """
@@ -1223,7 +1219,7 @@ class TripleArc(GeometryParameterisation[TripleArcOptVaribles]):
         -------
         CAD Wire of the geometry
         """
-        x1, dz, sl, f1, f2, a1, a2 = self.variables.values
+        x1, dz, sl, r1, r2, a1, a2 = self.variables.values
         wire_names = [
             "upper_inboard_arc",
             "upper_mid_arc",
@@ -1234,7 +1230,7 @@ class TripleArc(GeometryParameterisation[TripleArcOptVaribles]):
         ]
         wires = []
         for (xc, zc), (start_angle, end_angle), radius_i, name in zip(
-            *_get_centres((a1, a2), (f1, f2), x1, dz + sl / 2, reflection_zplane=dz),
+            *_get_centres([a1, a2], [r1, r2], x1, dz + sl / 2, reflection_zplane=dz),
             wire_names,
             strict=True,
         ):
@@ -1273,7 +1269,7 @@ class TripleArc(GeometryParameterisation[TripleArcOptVaribles]):
             Labels to parameterisation plots.
         """
         _offset_x, _offset_z = super()._label_function(ax, shape)
-        x1, dz, sl, f1, f2, a1, a2 = self.variables.values
+        x1, dz, sl, r1, r2, a1, a2 = self.variables.values
 
         half_straight_length = sl / 2
         x_val = 0.5 + x1
@@ -1285,7 +1281,7 @@ class TripleArc(GeometryParameterisation[TripleArcOptVaribles]):
             (x_val + 0.1, dz),
         )
         centres, angles, radii = _get_centres(
-            (a1, a2), (f1, f2), x1, dz + half_straight_length, reflection_zplane=dz
+            [a1, a2], [r1, r2], x1, dz + half_straight_length, reflection_zplane=dz
         )
 
         for i, (centre, s_f_angles, radius) in enumerate(
@@ -1394,8 +1390,8 @@ def _reflect(value: float, reflection_point: float):
 
 
 def _get_centres(
-    angles: list[float],
-    radii: list[float],
+    angles: Sequence[float],
+    radii: Sequence[float],
     x_start: float,
     z_start: float,
     *,
@@ -1537,7 +1533,7 @@ class SextupleArc(GeometryParameterisation[SextupleArcOptVariables]):
 
     __slots__ = ()
     n_ineq_constraints: int = 1
-    optvar_cls: type[SextupleArcOptVariables] = SextupleArcOptVariables
+    optvar_cls: type[SextupleArcOptVariables] = SextupleArcOptVariables  # type: ignore[ty:incompatible-mutable-override]
 
     def f_ineq_constraint(self) -> npt.NDArray[np.float64]:
         """
@@ -1803,7 +1799,7 @@ class PolySpline(GeometryParameterisation[PolySplineOptVariables]):
     """
 
     __slots__ = ()
-    optvar_cls: type[PolySplineOptVariables] = PolySplineOptVariables
+    optvar_cls: type[PolySplineOptVariables] = PolySplineOptVariables  # type: ignore[ty:incompatible-mutable-override]
 
     def create_shape(self, label: str = "") -> BluemiraWire:
         """
@@ -1872,8 +1868,8 @@ class PolySpline(GeometryParameterisation[PolySplineOptVariables]):
     def _make_control_points(
         p0: list[float],
         p3: list[float],
-        theta0: list[float],
-        theta3: list[float],
+        theta0: float,
+        theta3: float,
         l_start: float,
         l_end: float,
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
@@ -2066,7 +2062,7 @@ class PictureFrameTools:
         z_top: float,
         z_mid: float,
         ri: float,
-        axis: Iterable[float] = (0, -1, 0),
+        axis: tuple[float, float, float] = (0, -1, 0),
         *,
         flip: bool = False,
     ) -> BluemiraWire:
@@ -2220,7 +2216,7 @@ class PictureFrameTools:
         z: float,
         r_i: float,
         r_o: float,
-        axis: Iterable[float] = (0, 1, 0),
+        axis: tuple[float, float, float] = (0, 1, 0),
         *,
         flip: bool = False,
     ) -> BluemiraWire:
@@ -2400,19 +2396,23 @@ class PictureFrameTools:
         )
 
     def _connect_straight_to_inner_limb(
-        self, top: npt.NDArray[np.float64], bottom: npt.NDArray[np.float64]
+        self,
+        top: Sequence[float] | npt.NDArray[np.float64],
+        bottom: Sequence[float] | npt.NDArray[np.float64],
     ) -> BluemiraWire:
         return self._inner_limb(top, bottom)
 
     @staticmethod
     def _inner_limb(
-        p1: npt.NDArray[np.float64], p2: npt.NDArray[np.float64]
+        p1: Sequence[float] | npt.NDArray[np.float64],
+        p2: Sequence[float] | npt.NDArray[np.float64],
     ) -> BluemiraWire:
         return make_polygon([p1, p2], label="inner_limb")
 
     @staticmethod
     def _outer_limb(
-        p1: npt.NDArray[np.float64], p2: npt.NDArray[np.float64]
+        p1: Sequence[float] | npt.NDArray[np.float64],
+        p2: Sequence[float] | npt.NDArray[np.float64],
     ) -> BluemiraWire:
         return make_polygon([p1, p2], label="outer_limb")
 
@@ -2562,11 +2562,11 @@ class PictureFrame(
         for leg in ["inner", "upper", "lower", "outer"]
         for var in ["", "_vars"]
     )
-    optvar_cls: type[PictureFrameOptVariables] = PictureFrameOptVariables
+    optvar_cls: type[PictureFrameOptVariables] = PictureFrameOptVariables  # type: ignore[ty:incompatible-mutable-override]
 
     def __init__(
         self,
-        variables: PictureFrameOptVariables | None = None,
+        variables: PictureFrameOptVariables | VarDictT | None = None,
         *,
         upper: str | PFrameSection = PFrameSection.FLAT,
         lower: str | PFrameSection = PFrameSection.FLAT,
@@ -2798,7 +2798,7 @@ class ProcessD(GeometryParameterisation[ProcessDOptVariables]):
 
     __slots__ = ()
     n_ineq_constraints = 8
-    optvar_cls: type[ProcessDOptVariables] = ProcessDOptVariables
+    optvar_cls: type[ProcessDOptVariables] = ProcessDOptVariables  # type: ignore[ty:incompatible-mutable-override]
 
     def f_ineq_constraint(self) -> npt.NDArray[np.float64]:
         """
@@ -2867,10 +2867,7 @@ class ProcessD(GeometryParameterisation[ProcessDOptVariables]):
 
         return gradient
 
-    def create_shape(
-        self,
-        label: str = "",
-    ) -> BluemiraWire:
+    def create_shape(self, label: str = "") -> BluemiraWire:
         """
         Make a CAD representation of the Process D geometry.
 
@@ -2897,19 +2894,11 @@ class ProcessD(GeometryParameterisation[ProcessDOptVariables]):
             ),
             # Outboard lower
             self._make_arc(
-                center=(x2, 0, 0),
-                a=x3 - x2 - offset,
-                b=-z4 - offset,
-                start=-90,
-                end=0,
+                center=(x2, 0, 0), a=x3 - x2 - offset, b=-z4 - offset, start=-90, end=0
             ),
             # Outboard upper
             self._make_arc(
-                center=(x2, 0, 0),
-                a=x3 - x2 - offset,
-                b=z2 - offset,
-                start=0,
-                end=90,
+                center=(x2, 0, 0), a=x3 - x2 - offset, b=z2 - offset, start=0, end=90
             ),
             # Inboard upper
             self._make_arc(
@@ -3030,7 +3019,7 @@ def solve_fillet(p1, t1, p2, t2, radius):
     b = _normalize(b)
 
     # orient bisector consistently
-    if np.cross(t1, t2) < 0:
+    if cross_2d_3d(t1, t2) < 0:
         b = -b
 
     # distance from intersection to center
@@ -3158,11 +3147,7 @@ class SimpleCarabinerOptVariables(OptVariablesFrame):
     """
 
     x1: OptVariable = ov(
-        "x1",
-        3.0,
-        lower_bound=1.5,
-        upper_bound=10,
-        description="Inner limb radius",
+        "x1", 3.0, lower_bound=1.5, upper_bound=10, description="Inner limb radius"
     )
     z1: OptVariable = ov(
         "z1",
@@ -3172,11 +3157,7 @@ class SimpleCarabinerOptVariables(OptVariablesFrame):
         description="Vertical position of the inner limb start point",
     )
     dz: OptVariable = ov(
-        "dz",
-        0.0,
-        lower_bound=-1.0,
-        upper_bound=1.0,
-        description="Vertical offset",
+        "dz", 0.0, lower_bound=-1.0, upper_bound=1.0, description="Vertical offset"
     )
     r1: OptVariable = ov(
         "r1", 1.0, lower_bound=0.5, upper_bound=3, description="1st arc radius"
@@ -3188,18 +3169,10 @@ class SimpleCarabinerOptVariables(OptVariablesFrame):
         "r3", 1.5, lower_bound=0.5, upper_bound=3, description="3rd arc radius"
     )
     a1: OptVariable = ov(
-        "a1",
-        90,
-        lower_bound=70,
-        upper_bound=120,
-        description="1st arc angle [degrees]",
+        "a1", 90, lower_bound=70, upper_bound=120, description="1st arc angle [degrees]"
     )
     a2: OptVariable = ov(
-        "a2",
-        100,
-        lower_bound=70,
-        upper_bound=120,
-        description="2nd arc angle [degrees]",
+        "a2", 100, lower_bound=70, upper_bound=120, description="2nd arc angle [degrees]"
     )
 
 
@@ -3235,7 +3208,7 @@ class SimpleCarabiner(GeometryParameterisation[SimpleCarabinerOptVariables]):
 
     __slots__ = ()
     n_ineq_constraints: int = 4
-    optvar_cls: type[SimpleCarabinerOptVariables] = SimpleCarabinerOptVariables
+    optvar_cls: type[SimpleCarabinerOptVariables] = SimpleCarabinerOptVariables  # type: ignore[ty:incompatible-mutable-override]
 
     def __init__(self, variables: SimpleCarabinerOptVariables | VarDictT | None = None):
         super().__init__(variables)
@@ -3280,10 +3253,7 @@ class SimpleCarabiner(GeometryParameterisation[SimpleCarabinerOptVariables]):
 
         wires = []
         for i, ((xc, zc), (start_angle, end_angle), ri) in enumerate(
-            zip(
-                *_my_get_centres([a1, a2], [r1, r2], x1, z1, 0),
-                strict=True,
-            ),
+            zip(*_my_get_centres([a1, a2], [r1, r2], x1, z1, 0), strict=True)
         ):
             arc = make_circle(
                 ri,

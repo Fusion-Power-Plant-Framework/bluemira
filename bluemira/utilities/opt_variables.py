@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import json
 import operator
-from dataclasses import MISSING, Field, field
+from dataclasses import MISSING, field, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TextIO, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TextIO, TypedDict, cast
 
 import numpy as np
 from tabulate import tabulate
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     import numpy.typing as npt
+    from _typeshed import DataclassInstance
 
 
 class OptVarVarDictValueT(TypedDict, total=False):
@@ -378,7 +379,7 @@ def ov(
     *,
     fixed: bool = False,
     description: str | None = None,
-) -> field:
+) -> OptVariable:
     """
     Field factory for OptVariable
 
@@ -418,8 +419,8 @@ class OptVariablesFrame:
             )
         if not hasattr(cls, "__dataclass_fields__"):
             raise TypeError(f"{cls} must be annotated with '@dataclass'")
-        for field_name in cls.__dataclass_fields__:  # type: ignore[attr-defined]
-            dcf: Field = cls.__dataclass_fields__[field_name]  # type: ignore[attr-defined]
+        for dcf in fields(cast("DataclassInstance", cls)):
+            field_name = dcf.name
             fact_inst = dcf.default_factory() if dcf.default_factory != MISSING else None
             if fact_inst is None:
                 raise TypeError(
@@ -438,34 +439,6 @@ class OptVariablesFrame:
 
         return super().__new__(cls)
 
-    @classmethod
-    def update_from_dict(cls, variables):
-        """
-        Update a subclass instance of OptVariablesFrame from a dictionary.
-
-        Parameters
-        ----------
-        variables:
-            Dictionary containing values for the optimisation variables.
-            The keys must correspond to the names of the OptVariable fields.
-
-        Returns
-        -------
-        OptVariablesFrame
-            An instance of the calling subclass with values updated from the provided
-            dictionary.
-
-        Notes
-        -----
-        Class validation is performed during instantiation via ``__new__``.
-        """
-        obj = cls()
-        obj.adjust_variables(
-            variables,
-            strict_bounds=False,
-        )
-        return obj
-
     def __iter__(self) -> Iterator[OptVariable]:
         """
         Iterate over this frame's parameters.
@@ -478,8 +451,8 @@ class OptVariablesFrame:
         :
             Each optimisation variable
         """
-        for field_name in self.__dataclass_fields__:  # type: ignore[attr-defined]
-            yield getattr(self, field_name)
+        for dcf in fields(cast("DataclassInstance", self)):
+            yield getattr(self, dcf.name)
 
     def __getitem__(self, name: str) -> OptVariable:
         """
@@ -562,7 +535,7 @@ class OptVariablesFrame:
                     "value": v.get("value", None),
                     "lower_bound": v.get("lower_bound", None),
                     "upper_bound": v.get("upper_bound", None),
-                    "fixed": v.get("fixed", None),
+                    "fixed": v.get("fixed", False),
                 }
                 if all(i is None for i in kwargs.values()):
                     raise OptVariablesError(

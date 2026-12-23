@@ -11,7 +11,7 @@ Methods for finding O- and X-points and flux surfaces on 2-D arrays.
 from __future__ import annotations
 
 from enum import Enum, auto
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import matplotlib.pyplot as plt
 import numba as nb
@@ -19,6 +19,7 @@ import numpy as np
 from contourpy import LineType, contour_generator
 from scipy.interpolate import RectBivariateSpline
 
+from bluemira.base.constants import EPS
 from bluemira.base.look_and_feel import bluemira_warn
 from bluemira.equilibria.constants import B_TOLERANCE, X_TOLERANCE
 from bluemira.equilibria.error import EquilibriaError
@@ -26,7 +27,7 @@ from bluemira.geometry.coordinates import Coordinates, get_area_2d, in_polygon
 from bluemira.utilities.tools import floatify
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     import numpy.typing as npt
 
@@ -118,9 +119,7 @@ class Lpoint(PsiPoint):
     __slots__ = ()
 
 
-def find_local_minima(
-    f: npt.NDArray[np.float64],
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+def find_local_minima(f: npt.NDArray) -> tuple[npt.NDArray, ...]:
     """
     Finds all local minima in a 2-D function map
 
@@ -153,7 +152,7 @@ def find_local_minima(
 
 
 @nb.jit(nopython=True, cache=True)
-def inv_2x2_matrix(a: float, b: float, c: float, d: float) -> npt.NDArray[np.float64]:
+def inv_2x2_matrix(a: float, b: float, c: float, d: float) -> npt.NDArray:
     """
     Inverse of a 2 x 2 [[a, b], [c, d]] matrix.
     """  # noqa: DOC201
@@ -206,7 +205,7 @@ def find_local_Bp_minima_cg(
 
 def drop_space_duplicates(
     points: Iterable, tol: float = X_TOLERANCE
-) -> list[npt.NDArray[np.float64]]:
+) -> list[npt.NDArray]:
     """
     Drop duplicates from a list of points if closer together than tol
     """  # noqa: DOC201
@@ -223,7 +222,7 @@ def drop_space_duplicates(
 
 
 def triage_OX_points(
-    f_psi: RectBivariateSpline, points: list[list[float]]
+    f_psi: RectBivariateSpline, points: Sequence[Sequence[float]] | list[npt.NDArray]
 ) -> tuple[list[Opoint], list[Xpoint]]:
     """
     Triage the local Bp minima into O- and X-points: sort the field minima by second
@@ -279,9 +278,9 @@ class OPointCalcOptions(Enum):
 
 def o_point_fallback_calculator(
     o_point_fallback: OPointCalcOptions,
-    x: npt.NDArray,
-    z: npt.NDArray,
-    psi: npt.NDArray | Callable[[float, float], float] | None,
+    x: float | npt.NDArray,
+    z: float | npt.NDArray,
+    psi: Callable[[float, float], float] | npt.NDArray,
     R_0: float | None = None,
 ) -> list[Opoint]:
     """Calculate fallback options for O point finding.
@@ -317,17 +316,27 @@ def o_point_fallback_calculator(
     match o_point_fallback:
         case OPointCalcOptions.GRID_CENTRE:
             if as_points:
-                o_points = [Opoint(x, z, psi(x, z))]
+                x = cast("float", x)
+                z = cast("float", z)
+                o_points = [Opoint(x, z, cast("float", psi(x, z)))]
             else:
                 nx, nz = psi.shape
+                x = cast("npt.NDArray", x)
+                z = cast("npt.NDArray", z)
                 o_points = [Opoint(x[nx // 2], z[nz // 2], psi[nx // 2, nz // 2])]
         case OPointCalcOptions.MAJOR_RADIUS:
             if R_0 is None:
                 raise ValueError("R_0 not provided for major radius fallback")
             o_points = [
-                Opoint(R_0, 0, psi[np.abs(x - R_0).argmin(), z.argmin()])
+                Opoint(R_0, 0, cast("float", psi(R_0, 0)))
                 if as_points
-                else Opoint(R_0, 0, psi(R_0, 0))
+                else Opoint(
+                    R_0,
+                    0,
+                    cast("npt.NDArray", psi)[
+                        np.abs(x - R_0).argmin(), cast("npt.NDArray", z).argmin()
+                    ],
+                )
             ]
         case _:
             if not as_points:
@@ -420,21 +429,21 @@ def find_OX_points(
     points = drop_space_duplicates(points)
 
     o_points, x_points = triage_OX_points(f_psi, points)
-
+    x_points = cast("list[Xpoint | Lpoint]", x_points)
     if len(o_points) == 0:
         bluemira_warn(
             "EQUILIBRIA::find_OX: No O-points found during an iteration."
             f" Defaulting to {o_point_fallback.name.lower()}."
         )
-        return o_point_fallback_calculator(
-            o_point_fallback, x_m, z_m, f_psi, R_0
-        ), x_points
+        return o_point_fallback_calculator(o_point_fallback, x_m, z_m, f_psi, R_0), list[
+            Xpoint | Lpoint
+        ](x_points)
 
     # Sort O-points by centrality to the grid
     o_points.sort(key=lambda o: (o.x - x_m) ** 2 + (o.z - z_m) ** 2)
 
     if limiter is not None:
-        limit_x = [Lpoint(*lim, f_psi(*lim)[0][0]) for lim in limiter]
+        limit_x = [Lpoint(l_x, l_z, f_psi(l_x, l_z)[0][0]) for (l_x, l_z) in limiter]
         x_points.extend(limit_x)
 
     if len(x_points) == 0:
@@ -452,7 +461,8 @@ def find_OX_points(
         ]
 
     x_op, z_op, psio = o_points[0]  # Primary O-point
-    useful_x, useless_x = [], []
+    useful_x: list[Xpoint | Lpoint] = []
+    useless_x: list[Xpoint | Lpoint] = []
     for xp in x_points:
         x_xp, z_xp, psix = xp
         d_l = np.hypot(x_xp - x_op, z_xp - z_op)
@@ -521,11 +531,8 @@ def _parse_OXp(x, z, psi, o_points, x_points):  # noqa: N802
 
 
 def get_contours(
-    x: npt.NDArray[np.float64],
-    z: npt.NDArray[np.float64],
-    array: npt.NDArray[np.float64],
-    value: float,
-) -> list[npt.NDArray[np.float64]]:
+    x: npt.NDArray, z: npt.NDArray, array: npt.NDArray, value: float
+) -> list[npt.NDArray]:
     """
     Get the contours of a value in continuous array.
 
@@ -548,17 +555,22 @@ def get_contours(
     con_gen = contour_generator(
         x, z, array, name="mpl2014", line_type=LineType.SeparateCode
     )
-    return con_gen.lines(value)[0]
+    return cast("list[npt.NDArray]", con_gen.lines(value)[0])
 
 
 def find_flux_surfs(
-    x: npt.NDArray[np.float64],
-    z: npt.NDArray[np.float64],
-    psi: npt.NDArray[np.float64],
+    x: npt.NDArray,
+    z: npt.NDArray,
+    psi: npt.NDArray,
     psinorm: float,
-    o_points: list[Opoint] | None = None,
-    x_points: list[Xpoint] | None = None,
-) -> list[npt.NDArray[np.float64]]:
+    o_points: list[Opoint] | Opoint | None = None,
+    x_points: list[Xpoint]
+    | list[Lpoint]
+    | list[Xpoint | Lpoint]
+    | Xpoint
+    | Lpoint
+    | None = None,
+) -> list[npt.NDArray]:
     """
     Finds all flux surfaces with a given normalised psi. If a flux loop goes off
     the grid, separate sets of coordinates will be produced.
@@ -606,8 +618,13 @@ def find_flux_surf(
     z: npt.NDArray[np.float64],
     psi: npt.NDArray[np.float64],
     psinorm: float,
-    o_points: list[Opoint] | None = None,
-    x_points: list[Xpoint] | None = None,
+    o_points: list[Opoint] | Opoint | None = None,
+    x_points: list[Xpoint]
+    | list[Lpoint]
+    | list[Xpoint | Lpoint]
+    | Xpoint
+    | Lpoint
+    | None = None,
 ) -> npt.NDArray[np.float64]:
     """
     Picks a flux surface with a normalised psinorm relative to the separatrix.
@@ -640,6 +657,7 @@ def find_flux_surf(
     ------
     EquilibriaError
         No flux surface found at psi_norm
+        Closed flux surface found but does not enclose O-point
 
     Notes
     -----
@@ -663,7 +681,21 @@ def find_flux_surf(
 
     # Choose the most logical flux surface
     err = [f_min(*group.T) for group in psi_surfs]
-    return psi_surfs[np.argmin(err)].T
+    candidate = psi_surfs[np.argmin(err)].T
+
+    is_closed = np.allclose(candidate[:, 0], candidate[:, -1], rtol=EPS, atol=0)
+
+    if is_closed and psinorm < 0.05 and not in_polygon(xo, zo, candidate.T):  # noqa: PLR2004
+        # psinorm check for speed (avoid calling in_polygon unless necessary)
+        raise EquilibriaError(
+            "Found a closed flux surface that does not enclose the equilibrium O-point. "
+            "This is usually unintended and often indicates that the requested "
+            f"psi-normalised value is too close to the magnetic axis ({psinorm=}). "
+            "A contour near the O-point could not be identified, though other contours "
+            "at this psinorm are present."
+        )
+
+    return candidate
 
 
 def find_field_surf(
@@ -720,13 +752,13 @@ def find_field_surf(
 
 
 def find_flux_surface_through_point(
-    x: npt.NDArray[np.float64],
-    z: npt.NDArray[np.float64],
-    psi: npt.NDArray[np.float64],
+    x: npt.NDArray,
+    z: npt.NDArray,
+    psi: npt.NDArray,
     point_x: float,
     point_z: float,
-    point_psi: float | npt.NDArray[np.float64],
-) -> npt.NDArray[np.float64]:
+    point_psi: float | npt.NDArray,
+) -> npt.NDArray:
     """
     Get a flux surface passing through a point.
 
@@ -756,7 +788,7 @@ def find_flux_surface_through_point(
 
     if isinstance(point_psi, np.ndarray):
         point_psi = point_psi.item()
-    flux_contours = get_contours(x, z, psi, point_psi)
+    flux_contours = get_contours(x, z, psi, cast("float", point_psi))
 
     error = [f_min(*group.T) for group in flux_contours]
 
@@ -767,8 +799,13 @@ def find_LCFS_separatrix(
     x: npt.NDArray[np.float64],
     z: npt.NDArray[np.float64],
     psi: npt.NDArray[np.float64],
-    o_points: list[Opoint] | None = None,
-    x_points: list[Xpoint] | None = None,
+    o_points: list[Opoint] | Opoint | None = None,
+    x_points: list[Xpoint]
+    | list[Lpoint]
+    | list[Xpoint | Lpoint]
+    | Xpoint
+    | Lpoint
+    | None = None,
     *,
     double_null: bool = False,
     psi_n_tol: float = 1e-6,
@@ -817,7 +854,7 @@ def find_LCFS_separatrix(
     closed.
     """
 
-    def get_flux_loop(psi_norm):
+    def get_flux_loop(psi_norm: float) -> Coordinates:
         f_s = find_flux_surf(x, z, psi, psi_norm, o_points=o_points, x_points=x_points)
         return Coordinates({"x": f_s[0], "z": f_s[1]})
 
@@ -879,6 +916,90 @@ def find_LCFS_separatrix(
         separatrix = loops[:2]
 
     return lcfs, separatrix
+
+
+def find_first_closed_flux_surface_psi_n(
+    x: npt.NDArray[np.float64],
+    z: npt.NDArray[np.float64],
+    psi: npt.NDArray[np.float64],
+    o_points: list[Opoint] | Opoint | None = None,
+    x_points: list[Xpoint]
+    | list[Lpoint]
+    | list[Xpoint | Lpoint]
+    | Xpoint
+    | Lpoint
+    | None = None,
+    *,
+    psi_n_tol: float = 1e-6,
+    psi_n_max: float = 0.05,
+) -> float:
+    """
+    Find the smallest normalised psi value for which a flux surface around the
+    O-point can be found (the "first" closed flux surface next to the magnetic axis).
+
+    Parameters
+    ----------
+    x:
+        The spatial x coordinates of the grid points [m]
+    z:
+        The spatial z coordinates of the grid points [m]
+    psi:
+        The poloidal magnetic flux map [V.s/rad]
+    o_points:
+        The O-points in the psi map
+    x_points:
+        The X-points in the psi map
+    psi_n_tol:
+        The normalised psi tolerance to use
+    psi_n_max:
+        Upper bound of the search range. A flux surface must be found at this value.
+
+    Returns
+    -------
+    :
+        The smallest normalised psi value (to within psi_n_tol) for which a flux
+        surface can be found
+
+    Raises
+    ------
+    EquilibriaError
+        If no flux surface is found at psi_n >= 1.0
+
+    Notes
+    -----
+    As psi_n -> 0, the flux surfaces shrink onto the O-point and, given the finite
+    grid resolution, eventually can no longer be found (an EquilibriaError is
+    raised by :func:`find_flux_surf`). This bisects on the transition between
+    the two, assuming that every value above it succeeds and every value below it
+    fails.
+    """
+    o_points, x_points = _parse_OXp(x, z, psi, o_points, x_points)
+
+    def surface_found(psi_norm: float) -> bool:
+        try:
+            find_flux_surf(x, z, psi, psi_norm, o_points=o_points, x_points=x_points)
+        except EquilibriaError:
+            return False
+        return True
+
+    high = psi_n_max
+    while not surface_found(high):
+        high *= 2
+        if high > 1.0:
+            raise EquilibriaError("No flux surface found at psi_n >= 1.0.")
+
+    low = 0.0  # Assumed to fail (contour collapses to the O-point)
+    if surface_found(low):
+        return low
+
+    while high - low > psi_n_tol:
+        middle = 0.5 * (low + high)
+        if surface_found(middle):
+            high = middle
+        else:
+            low = middle
+
+    return high
 
 
 def two_point_angled_line(
@@ -980,8 +1101,13 @@ def in_plasma(
     x: npt.NDArray[np.float64],
     z: npt.NDArray[np.float64],
     psi: npt.NDArray[np.float64],
-    o_points: list[Opoint] | None = None,
-    x_points: list[Xpoint] | None = None,
+    o_points: list[Opoint] | Opoint | None = None,
+    x_points: list[Xpoint]
+    | list[Lpoint]
+    | list[Xpoint | Lpoint]
+    | Xpoint
+    | Lpoint
+    | None = None,
     *,
     include_edges: bool = False,
 ) -> npt.NDArray[np.float64]:
@@ -1073,7 +1199,7 @@ def _in_plasma(
     return mask
 
 
-def interpolate_psi(psi, psi_grid: Grid, new_grid: Grid):
+def interpolate_psi(psi, psi_grid: Grid, new_grid: Grid) -> npt.NDArray:
     """
     Interpolate psi over new comparison grid
 

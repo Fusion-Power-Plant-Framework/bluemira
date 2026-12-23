@@ -18,16 +18,13 @@ from __future__ import annotations
 import contextlib
 import math
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import cadquery as cq
 import numpy as np
+from OCP.BOPAlgo import BOPAlgo_MakeConnected
 from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAdaptor import (
-    BRepAdaptor_CompCurve,
-    BRepAdaptor_Curve,
-    BRepAdaptor_Surface,
-)
+from OCP.BRepAdaptor import BRepAdaptor_CompCurve, BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import (
     BRepAlgoAPI_BuilderAlgo,
     BRepAlgoAPI_Check,
@@ -76,17 +73,8 @@ from OCP.TopAbs import (
 )
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopTools import TopTools_HSequenceOfShape, TopTools_ListOfShape
-from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.gp import (
-    gp_Ax1,
-    gp_Ax2,
-    gp_Dir,
-    gp_Pln,
-    gp_Pnt,
-    gp_Pnt2d,
-    gp_Trsf,
-    gp_Vec,
-)
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec
 
 from bluemira.base.look_and_feel import bluemira_warn
 from bluemira.codes.cadapi._cadquery.aliases import (
@@ -193,25 +181,29 @@ def _face_from_wires_tolerant(outer: cq.Wire, inner: list) -> cq.Face:
     return face
 
 
-class apiFace(metaclass=_apiFaceMeta):
-    """Drop-in for ``cq.Face``.
+if TYPE_CHECKING:
+    apiFace = cq.Face
+else:
 
-    Calling ``apiFace(wire)`` with a ``cq.Wire`` uses ``makeFromWires``
-    instead of the raw OCC constructor that FreeCAD's ``Part.Face(wire)`` used.
-    On numerically non-planar wires it falls back to an SVD-fitted plane +
-    ``BRepBuilderAPI_MakeFace`` path so slight construction noise doesn't
-    reject faces that are planar by design.
-    """
+    class apiFace(metaclass=_apiFaceMeta):
+        """Drop-in for ``cq.Face``.
 
-    def __new__(cls, obj=None):
-        if isinstance(obj, cq.Wire):
-            return _face_from_wires_tolerant(obj, [])
-        if isinstance(obj, (list, tuple)):
-            wires = list(obj)
-            return _face_from_wires_tolerant(wires[0], wires[1:])
-        if obj is None:
-            return cq.Face.__new__(cq.Face)
-        return cq.Face(obj)
+        Calling ``apiFace(wire)`` with a ``cq.Wire`` uses ``makeFromWires``
+        instead of the raw OCC constructor that FreeCAD's ``Part.Face(wire)`` used.
+        On numerically non-planar wires it falls back to an SVD-fitted plane +
+        ``BRepBuilderAPI_MakeFace`` path so slight construction noise doesn't
+        reject faces that are planar by design.
+        """
+
+        def __new__(cls, obj=None):
+            if isinstance(obj, cq.Wire):
+                return _face_from_wires_tolerant(obj, [])
+            if isinstance(obj, (list, tuple)):
+                wires = list(obj)
+                return _face_from_wires_tolerant(wires[0], wires[1:])
+            if obj is None:
+                return cq.Face.__new__(cq.Face)
+            return cq.Face(obj)
 
 
 EPS = 1e-8
@@ -352,9 +344,7 @@ def revolve_shape(
         if isinstance(shape, cq.Face):
             axis_start = cq.Vector(*base)
             axis_end = cq.Vector(
-                base[0] + direction[0],
-                base[1] + direction[1],
-                base[2] + direction[2],
+                base[0] + direction[0], base[1] + direction[1], base[2] + direction[2]
             )
             outer_wire = shape.outerWire()
             inner_wires = shape.innerWires()
@@ -364,10 +354,7 @@ def revolve_shape(
         # Wire / Edge: use OCC directly to get a Shell without end-caps.
         n = np.asarray(direction, dtype=float)
         n /= np.linalg.norm(n)
-        axis = gp_Ax1(
-            gp_Pnt(*[float(x) for x in base]),
-            gp_Dir(*n.tolist()),
-        )
+        axis = gp_Ax1(gp_Pnt(*[float(x) for x in base]), gp_Dir(*n.tolist()))
         maker = BRepPrimAPI_MakeRevol(shape.wrapped, axis, math.radians(degree))
         maker.Build()
         return cq.Shape.cast(maker.Shape())
@@ -550,7 +537,7 @@ def sweep_shape(  # noqa: C901, PLR0912
             # stitches the shell back together via vertex/edge merging within
             # tolerance, restoring a single coherent boundary.
             if solid and len(profiles) > 1:
-                temp_result = _sewn_solid(temp_result)
+                temp_result = _sewn_solid(cast("apiSolid", temp_result))
             # We could check ``is_valid_deep`` here, but it is extremely computationally
             # expensive and invalid geometry will end up calling it twice.
             # Instead, it is best to just call ``fix_shape`` regardless, it is much
@@ -591,7 +578,7 @@ def sweep_shape(  # noqa: C901, PLR0912
         ) from last_exc
 
     if solid:
-        return result
+        return cast("apiSolid", result)
     return result.Shells()[0]
 
 
@@ -624,11 +611,7 @@ def _sewn_solid(solid: apiSolid, tolerance: float = 1e-3) -> apiSolid:
 
 
 def offset_wire(
-    wire: apiWire,
-    thickness: float,
-    join: str = "intersect",
-    *,
-    open_wire: bool = True,
+    wire: apiWire, thickness: float, join: str = "intersect", *, open_wire: bool = True
 ) -> apiWire:
     """
     Offset *wire* by *thickness* in its plane.
@@ -656,7 +639,11 @@ def offset_wire(
         raise InvalidCADInputsError("Cannot offset a non-planar wire.")
 
     # CadQuery offset2D kind: 'arc' | 'intersection' | 'tangent'
-    _join_map = {"arc": "arc", "intersect": "intersection", "tangent": "tangent"}
+    _join_map: dict[str, Literal["arc", "intersection", "tangent"]] = {
+        "arc": "arc",
+        "intersect": "intersection",
+        "tangent": "tangent",
+    }
     kind = _join_map[join.lower()]
 
     if join.lower() == "tangent":
@@ -793,7 +780,7 @@ def area(obj: apiShape) -> float:
                 _occ_face_area(_face_from_wires_tolerant(w, []).wrapped) for w in inner
             )
             return outer_area - hole_area
-        return obj.Area  # property (monkey-patched) → float
+        return cast("float", obj.Area)  # property (monkey-patched) → float
     return obj.Area()  # method on Wire/Solid/Shell/Edge → float
 
 
@@ -1027,7 +1014,7 @@ def arrange_edges(old_wire: apiWire, new_wire: apiWire) -> apiWire:
         if i < len(old_edges) and (
             new_edge.wrapped.Orientation() != old_edges[i].wrapped.Orientation()
         ):
-            adjusted.append(reverse_shape(new_edge))
+            adjusted.append(cast("apiEdge", reverse_shape(new_edge)))
         else:
             adjusted.append(new_edge)
     try:
@@ -1171,7 +1158,7 @@ def ordered_vertexes(obj: apiShape) -> np.ndarray:
     """Vertices in connectivity order along a wire."""
     edge_list = ordered_edges(obj)
     pts = [_vector_to_numpy(e.startPoint()) for e in edge_list]
-    if not obj.IsClosed():
+    if not cast("apiWire | apiEdge", obj).IsClosed():
         pts.append(_vector_to_numpy(edge_list[-1].endPoint()))
     return np.array(pts)
 
@@ -1224,7 +1211,7 @@ def make_compound(shapes: list[apiShape]) -> apiCompound:
     b.MakeCompound(comp)
     for s in shapes:
         b.Add(comp, s.wrapped)
-    return cq.Shape.cast(comp)
+    return cast("apiCompound", cq.Shape.cast(comp))
 
 
 # ---------------------------------------------------------------------------
@@ -1551,11 +1538,7 @@ def rotate_shape(
     return _apply_trsf_inplace(shape, trsf)
 
 
-def mirror_shape(
-    shape: apiShape,
-    base,
-    direction,
-) -> apiShape:
+def mirror_shape(shape: apiShape, base, direction) -> apiShape:
     """Return a mirrored copy of the shape about the plane defined by base+direction."""
     pnt = gp_Pnt(*[float(x) for x in base])
     n = np.asarray(direction, dtype=float)
@@ -1893,7 +1876,12 @@ def _split_wire_at_tool_crossings(wire: apiWire, tools: list[apiWire]) -> list[a
     return wires
 
 
-def boolean_cut(shape: apiShape, tools: list, *, split: bool = True) -> list[apiShape]:
+def boolean_cut(
+    shape: apiShape,
+    tools: list[apiShape] | list[apiWire] | list[apiFace] | list[apiFace | apiWire],
+    *,
+    split: bool = True,
+) -> list[apiShape] | list[apiWire]:
     """Boolean subtraction — return list of result shapes."""
     if not isinstance(tools, list):
         tools = [tools]
@@ -1910,6 +1898,7 @@ def boolean_cut(shape: apiShape, tools: list, *, split: bool = True) -> list[api
         and isinstance(shape, apiWire)
         and all(isinstance(t, apiWire) for t in tools)
     ):
+        tools = cast("list[apiWire]", tools)
         if all(t.IsClosed() for t in tools):
             return _split_wire_by_closed_tools(shape, tools)
         return _split_wire_at_tool_crossings(shape, tools)
@@ -1929,7 +1918,7 @@ def boolean_cut(shape: apiShape, tools: list, *, split: bool = True) -> list[api
     return [result]
 
 
-def boolean_common(shape: apiShape, tools: list) -> list[apiShape]:
+def boolean_common(shape: apiShape, tools: list[apiShape] | apiShape) -> list[apiShape]:
     """Boolean intersection — return list of result shapes.
 
     Empty when the operands only touch: shared faces are not an intersection.
@@ -1967,13 +1956,13 @@ def boolean_common(shape: apiShape, tools: list) -> list[apiShape]:
     return [result]
 
 
-def face_cut_holes(face: apiFace, holes: list) -> list:
+def face_cut_holes(face: apiFace, holes: list[apiFace | apiWire]) -> apiFace:
     """Cut hole faces out of an outer face.
 
     Parity with ``_freecad.api.face_cut_holes``: no coplanar guard — callers
     guarantee the input wires are coplanar by construction.
     """
-    return boolean_cut(face, holes, split=False)
+    return cast("apiFace", boolean_cut(face, holes, split=False))
 
 
 _TOPABS_FOR_KIND: dict = {
@@ -1984,7 +1973,7 @@ _TOPABS_FOR_KIND: dict = {
 }
 
 
-def _collect_subshapes(shape: apiShape, kind: type) -> list:
+def _collect_subshapes(shape: apiShape, kind: type) -> list[apiShape]:
     """Recursively collect all sub-shapes of *shape* that are instances of *kind*.
 
     CadQuery's ``.Solids()``/``.Faces()``/``.Wires()`` only walk the immediate
@@ -2023,7 +2012,9 @@ def _collect_subshapes(shape: apiShape, kind: type) -> list:
     return collected
 
 
-def boolean_fragments(shapes: list, tolerance: float = 0.0) -> tuple[apiCompound, list]:
+def boolean_fragments(
+    shapes: list, tolerance: float = 0.0
+) -> tuple[apiCompound, list[list[apiShape]]]:
     """Split shapes into their Boolean fragments (general fuse).
 
     Returns
@@ -2047,7 +2038,7 @@ def boolean_fragments(shapes: list, tolerance: float = 0.0) -> tuple[apiCompound
     if not algo.IsDone():
         raise CadQueryError("Boolean fragments operation failed")
 
-    compound = cq.Shape.cast(algo.Shape())
+    compound = cast("apiCompound", cq.Shape.cast(algo.Shape()))
 
     # Build fragment map: for each input, collect its Modified/Generated outputs.
     # If a shape is unmodified (no intersection), its list is empty — matching
@@ -2068,11 +2059,7 @@ def boolean_fragments(shapes: list, tolerance: float = 0.0) -> tuple[apiCompound
 
 
 def loft(
-    profiles,
-    *,
-    solid: bool = False,
-    ruled: bool = False,
-    closed: bool = False,
+    profiles, *, solid: bool = False, ruled: bool = False, closed: bool = False
 ) -> apiShape:
     """Loft through a sequence of profiles.
 
@@ -2211,7 +2198,7 @@ def slice_shape(shape: apiShape, plane_origin, plane_axis):
     if isinstance(shape, cq.Solid) or (
         isinstance(shape, cq.Compound) and shape.Solids()
     ):
-        assembled = [_force_close_wire(w) for w in assembled]
+        assembled = [_force_close_wire(cast("apiWire", w)) for w in assembled]
     return assembled
 
 
@@ -2377,7 +2364,7 @@ def serialise_shape(shape: apiWire) -> dict:
     return {"Wire": serialised}
 
 
-def deserialise_shape(buffer: dict) -> apiWire:
+def deserialise_shape(buffer: dict) -> apiWire | None:
     """Deserialise a dict (from serialise_shape / FreeCAD format) to a CadQuery wire."""
     # Local import: ``_curves`` is loaded after ``_core`` by ``__init__``, but
     # this function is only called at runtime, so a deferred import is enough
@@ -2391,7 +2378,7 @@ def deserialise_shape(buffer: dict) -> apiWire:
 
     for type_, v in buffer.items():
         if type_ == "Wire":
-            edges = [deserialise_shape(item) for item in v]
+            edges = [e for item in v if (e := deserialise_shape(item)) is not None]
             return wire_from_wires(edges)
         if type_ == "LineSegment":
             return make_polygon([v["StartPoint"], v["EndPoint"]])
@@ -2481,10 +2468,7 @@ def fillet_wire_2D(wire: apiWire, radius: float, *, chamfer: bool = False) -> ap
         if not is_closed:
             sp = _vector_to_numpy(wire_edges[0].startPoint())
             ep = _vector_to_numpy(wire_edges[-1].endPoint())
-            skip_keys = {
-                tuple(round(c, 8) for c in sp),
-                tuple(round(c, 8) for c in ep),
-            }
+            skip_keys = {tuple(round(c, 8) for c in sp), tuple(round(c, 8) for c in ep)}
 
         seen: set[tuple] = set()
         exp_v = TopExp_Explorer(wire.wrapped, TopAbs_VERTEX)
@@ -2594,8 +2578,7 @@ def _piece_source_map(
 
 
 def _grow_keepers_by_overlap(
-    keepers: list[apiShape],
-    unique_pieces: list[tuple[apiShape, set[int]]],
+    keepers: list[apiShape], unique_pieces: list[tuple[apiShape, set[int]]]
 ) -> None:
     """Add shared-overlap pieces that touch already-kept pieces, layer by layer
     (pieces with N sources grow from pieces with N-1 sources). Mutates
@@ -2675,6 +2658,192 @@ def join_connect(shapes: list, dist_tolerance: float = 1e-4) -> apiShape:
     return result
 
 
+def repair_gaps_between_faces(
+    shapes: list[apiFace], tolerance: float = 1e-2
+) -> list[apiFace]:
+    """
+    Repair small gaps between neighbouring Faces which should touch.
+
+    Parameters
+    ----------
+    shapes:
+        Faces whose neighbouring boundaries should coincide.
+    tolerance:
+        maximum distance between boundaries that OpenCascade is
+        allowed to treat as coincident and sew together.
+
+    Returns
+    -------
+    :
+        Faces with neighbouring boundaries sewn together.
+
+    Raises
+    ------
+    ValueError
+        If only one face is given, if sewing results in a null shape, or if
+        sewing splits a single face into multiple faces.
+    """
+    n_min = 2
+    if len(shapes) < n_min:
+        raise ValueError("At least two faces are required")
+
+    sewing = BRepBuilderAPI_Sewing(tolerance)
+    for s in shapes:
+        sewing.Add(s.wrapped)
+    sewing.Perform()
+
+    repaired_faces = []
+    for shape in shapes:
+        if sewing.IsModified(shape.wrapped):
+            mod_shape = cq.Shape.cast(sewing.Modified(shape.wrapped))
+            faces = mod_shape.Faces()
+            if len(faces) == 0:
+                raise ValueError("Sewing operation resulted in a null shape.")
+            if len(faces) > 1:
+                raise ValueError("Sewing operation split a face into multiple faces.")
+            repaired_faces.append(faces[0])
+        else:
+            repaired_faces.append(shape)
+
+    return repaired_faces
+
+
+def _imprint_origin_index(mapping: list[tuple[Any, int]], origin: TopoDS_Shape) -> int:
+    """
+    Find the imprintable associated with an original OCP shape.
+
+    Returns
+    -------
+    int
+        The location of the matching solid if it is found.
+
+    Raises
+    ------
+    RuntimeError
+        If the solid is not found.
+    """
+    for original_shape, index in mapping:
+        if origin.IsSame(original_shape):
+            return index
+    raise RuntimeError("Could not identify the original imprintable.")
+
+
+class _Imprinter:
+    """Imprints solids together using the BOPAlgo_MakeConnected algorithm."""
+
+    def __init__(self, *, run_parallel=False, parallel_mode=False, use_obb=False):
+        self._imprint_builder = BOPAlgo_MakeConnected()
+        self._imprint_builder.SetRunParallel(run_parallel)
+        self._imprint_builder.SetParallelMode_s(parallel_mode)
+        self._imprint_builder.SetUseOBB(use_obb)
+
+    def __call__(self, shapes: list[apiSolid]) -> tuple[list[apiSolid | None], int]:
+        """
+        Imprints the solids together, internally mutating the ImprintableSolid.
+
+        Parameters
+        ----------
+        shapes : list[apiShape]
+            The imprintables to imprint together.
+
+        Returns
+        -------
+        tuple[list[apiSolid | None]]
+            The updated shapes and the imprint count
+
+        Raises
+        ------
+        ValueError
+            If the imprintables are not valid.
+        """
+        if len(shapes) != 2:  # noqa: PLR2004
+            raise ValueError("Imprinting requires exactly two solids.")
+
+        bldr = self._imprint_builder
+        bldr.Clear()
+
+        solid_origins: list[tuple[Any, int]] = []
+        face_origins: list[tuple[Any, int]] = []
+
+        for index, solid in enumerate(shapes):
+            bldr.AddArgument(solid.wrapped)
+            solid_origins.append((solid.wrapped, index))
+            face_origins.extend((face.wrapped, index) for face in faces(solid))
+
+        bldr.Perform()
+        result = cq.Shape.cast(bldr.Shape())
+        updated_solids: list[apiSolid | None] = [None, None]
+
+        # Update each original wrapper with its resulting imprinted solid.
+        for resulting_solid in solids(result):
+            origins = bldr.GetOrigins(resulting_solid.wrapped)
+
+            for origin_count, origin in enumerate(origins, start=1):
+                if origin_count > 1:
+                    raise ValueError(
+                        "Imprinter does not support overlapping solids yet."
+                    )
+                input_index = _imprint_origin_index(solid_origins, origin)
+                updated_solids[input_index] = resulting_solid
+
+        total_imprints = 0
+        for resulting_face in faces(result):
+            origins = bldr.GetOrigins(resulting_face.wrapped)
+            origin_count = 0
+            for origin in origins:
+                origin_count += 1
+                if origin_count > 2:  # noqa: PLR2004
+                    raise ValueError(
+                        "Somehow there are more than 2 faces that imprinted this face."
+                    )
+                _imprint_origin_index(face_origins, origin)
+
+            if origin_count == 0:
+                _imprint_origin_index(face_origins, resulting_face.wrapped)
+            if origin_count == 2:  # noqa: PLR2004
+                total_imprints += 1
+
+        return updated_solids, total_imprints
+
+
+def imprint_shapes(
+    shapes: list[cq.Shape],
+    *,
+    run_parallel: bool = False,
+    parallel_mode: bool = False,
+    use_obb: bool = False,
+) -> tuple[list[apiSolid | None], int]:
+    """
+    Imprint two CadQuery shapes, returning their updated solids and count.
+    Each input shape must contain exactly one solid. An empty input is a no-op.
+    """
+    if not shapes:
+        return [], 0
+
+    imprint_solids: list[apiSolid] = []
+    for shape in shapes:
+        if not isinstance(shape, cq.Shape):
+            raise TypeError(
+                "Solid imprinting requires a CadQuery shape, "
+                f"but received {type(shape)}."
+            )
+        shape_solids = solids(shape)
+        if not shape_solids:
+            raise RuntimeError(
+                f"CadQuery shape contains no solid (ShapeType={shape.ShapeType()})."
+            )
+        if len(shape_solids) > 1:
+            raise ValueError(
+                "Expected a single solid for imprinting, "
+                f"but received {len(shape_solids)}."
+            )
+        imprint_solids.append(shape_solids[0])
+
+    return _Imprinter(
+        run_parallel=run_parallel, parallel_mode=parallel_mode, use_obb=use_obb
+    )(imprint_solids)
+
+
 __all__ = [
     "apiFace",
     "area",
@@ -2700,6 +2869,7 @@ __all__ = [
     "faces",
     "fillet_wire_2D",
     "fix_shape",
+    "imprint_shapes",
     "interpolate_bspline",
     "is_closed",
     "is_null",
@@ -2721,6 +2891,7 @@ __all__ = [
     "ordered_vertexes",
     "orientation",
     "point_inside_shape",
+    "repair_gaps_between_faces",
     "reverse_shape",
     "revolve_shape",
     "rotate_shape",

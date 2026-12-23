@@ -77,7 +77,7 @@ class TGeometryParameterisationOptVariables(OptVariablesFrame):
 
 
 class TestGeometryParameterisation:
-    def test_subclass(self):
+    def setup_method(self):
         class TestPara(GeometryParameterisation[TGeometryParameterisationOptVariables]):
             optvar_cls: type[TGeometryParameterisationOptVariables] = (
                 TGeometryParameterisationOptVariables
@@ -93,8 +93,24 @@ class TestGeometryParameterisation:
                     ])
                 )
 
-        t = TestPara()
-        assert t.name == "TestPara"
+        self.test_para = TestPara
+
+    def test_subclass(self):
+        assert self.test_para().name == "TestPara"
+
+    def test_initialisation_from_frame(self):
+        param = self.test_para(TGeometryParameterisationOptVariables())
+        assert param.variables.a.value == 0
+        vars_ = TGeometryParameterisationOptVariables()
+        vars_.adjust_variable("a", 2, strict_bounds=False)
+        param = self.test_para(vars_)
+        assert param.variables.a.value == 2
+
+    def test_initialisation_from_dict(self):
+        param = self.test_para()
+        assert param.variables.a.value == 0
+        param = self.test_para({"a": {"value": 2}})
+        assert param.variables.a.value == 2
 
 
 class TestPrincetonD:
@@ -164,11 +180,7 @@ class TestPrincetonDDiscrete:
 
         x1 = 3.57638
         s = PrincetonDDiscrete(
-            {
-                "x1": {"value": x1},
-                "x2": {"value": 15.8237},
-                "dz": {"value": 0.0940193},
-            },
+            {"x1": {"value": x1}, "x2": {"value": 15.8237}, "dz": {"value": 0.0940193}},
             n_TF=16,
             tf_wp_depth=1.155285492290215,
             tf_wp_width=0.8420220709276258,
@@ -320,10 +332,7 @@ class TestPrincetonDDiscrete:
     )
     def test_tough_one(self, frenet, transition):
         shape = sweep_shape(
-            self.wp_xs2.boundary,
-            self.fail_shape,
-            frenet=frenet,
-            transition=transition,
+            self.wp_xs2.boundary, self.fail_shape, frenet=frenet, transition=transition
         )
 
         # This does... sometimes
@@ -342,10 +351,7 @@ class TestPrincetonDDiscrete:
     )
     def test_sausages(self, frenet, transition):
         shape = sweep_shape(
-            self.wp_xs2.boundary,
-            self.fail_shape,
-            frenet=frenet,
-            transition=transition,
+            self.wp_xs2.boundary, self.fail_shape, frenet=frenet, transition=transition
         )
 
         # This does... sometimes
@@ -565,8 +571,8 @@ class TestTripleArc:
         p.adjust_variable("x1", value=4)
         p.adjust_variable("dz", value=0)
         p.adjust_variable("sl", value=0, lower_bound=0)
-        p.adjust_variable("f1", value=3)
-        p.adjust_variable("f2", value=3)
+        p.adjust_variable("r1", value=3)
+        p.adjust_variable("r2", value=3)
         p.adjust_variable("a1", value=45)
         p.adjust_variable("a2", value=45)
         wire = p.create_shape()
@@ -585,8 +591,8 @@ class TestTripleArc:
         # curve too tight, crosses the symmetry plane too early due to strict conditions.
         p.variables.a1.adjust(120)
         p.variables.a2.adjust(40)
-        p.variables.f1.adjust(2)
-        p.variables.f2.adjust(12)
+        p.variables.r1.adjust(2)
+        p.variables.r2.adjust(12)
         p.variables.sl.adjust(5)
         with pytest.raises(GeometryParameterisationError):
             p.create_shape()

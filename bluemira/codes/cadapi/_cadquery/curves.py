@@ -12,9 +12,11 @@ ellipse, arcs).
 from __future__ import annotations
 
 import math
+from typing import TypedDict
 
 import cadquery as cq
 import numpy as np
+import numpy.typing as npt
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge,
@@ -32,6 +34,7 @@ from OCP.TColStd import (
 from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array2OfPnt
 from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
 
+from bluemira.codes.cadapi._base_types import CurveType
 from bluemira.codes.cadapi._cadquery.aliases import (
     _OCC_DEFAULT_TOL,
     _POINT_COINCIDENCE_TOL,
@@ -39,6 +42,32 @@ from bluemira.codes.cadapi._cadquery.aliases import (
     apiWire,
 )
 from bluemira.codes.error import CadQueryError
+
+
+def get_edge_type(edge: apiEdge | apiWire) -> CurveType:
+    """Get curve type from edge
+
+    Returns
+    -------
+    :
+        Curve type
+    """
+    cq_edge = edge.Edges()[0] if isinstance(edge, apiWire) else edge
+    return CurveType(cq_edge.geomType())
+
+
+class CircleEdgeDT(TypedDict):
+    centre: tuple[float, ...]
+    radius: float
+
+
+def get_edge_data(edge: apiEdge | apiWire) -> CircleEdgeDT:
+    ct = get_edge_type(edge)
+    cq_edge = edge.Edges()[0] if isinstance(edge, apiWire) else edge
+
+    if ct == CurveType.CIRCLE:
+        return {"centre": tuple(cq_edge.arcCenter()), "radius": cq_edge.radius()}
+    raise NotImplementedError
 
 
 def make_bezier(
@@ -65,11 +94,7 @@ def make_bezier(
     return cq.Wire.assembleEdges([edge])
 
 
-def make_bspline_g1_blend(
-    edge1: apiEdge,
-    edge2: apiEdge,
-    scale: float = 0.2,
-) -> apiWire:
+def make_bspline_g1_blend(edge1: apiEdge, edge2: apiEdge, scale: float = 0.2) -> apiWire:
     """Create a G1-continuous cubic Bézier blend wire between two edges.
 
     Port of ``_freecad.api.make_bspline_g1_blend``. Connects the end of
@@ -136,13 +161,13 @@ def make_bspline_g1_blend(
 
 
 def make_bspline(
-    poles: np.ndarray,
-    mults: np.ndarray,
-    knots: np.ndarray,
+    poles: npt.ArrayLike,
+    mults: npt.ArrayLike,
+    knots: npt.ArrayLike,
     *,
     periodic: bool,
     degree: int,
-    weights: np.ndarray,
+    weights: npt.ArrayLike,
     check_rational: bool,
     first_parameter: float | None = None,
     last_parameter: float | None = None,
@@ -188,14 +213,14 @@ def make_bspline(
 
 
 def make_bsplinesurface(
-    poles: np.ndarray,
-    mults_u: np.ndarray,
-    mults_v: np.ndarray,
-    knot_vector_u: np.ndarray,
-    knot_vector_v: np.ndarray,
+    poles: npt.ArrayLike,
+    mults_u: npt.ArrayLike,
+    mults_v: npt.ArrayLike,
+    knot_vector_u: npt.ArrayLike,
+    knot_vector_v: npt.ArrayLike,
     degree_u: int,
     degree_v: int,
-    weights: np.ndarray,
+    weights: npt.ArrayLike,
     *,
     periodic: bool = False,
     check_rational: bool = False,
@@ -279,9 +304,7 @@ def _freecad_ax2(center, axis, x_direction=None):
         x = np.asarray(x_direction, dtype=float)
     x /= np.linalg.norm(x)
     return gp_Ax2(
-        gp_Pnt(*[float(v) for v in center]),
-        gp_Dir(*n.tolist()),
-        gp_Dir(*x.tolist()),
+        gp_Pnt(*[float(v) for v in center]), gp_Dir(*n.tolist()), gp_Dir(*x.tolist())
     )
 
 
@@ -309,12 +332,7 @@ def make_circle(
     return cq.Wire.assembleEdges([edge])
 
 
-def make_circle_arc_3P(
-    p1,
-    p2,
-    p3,
-    axis=None,
-) -> apiWire:
+def make_circle_arc_3P(p1, p2, p3, axis=None) -> apiWire:
     """Create an arc of circle through three points.
 
     When *axis* is given, it overrides the natural plane normal derived from
@@ -378,6 +396,7 @@ def make_ellipse(
 
 
 __all__ = [
+    "get_edge_type",
     "make_bezier",
     "make_bspline",
     "make_bspline_g1_blend",

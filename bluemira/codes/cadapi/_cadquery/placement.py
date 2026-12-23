@@ -17,6 +17,10 @@ from __future__ import annotations
 
 import math
 from itertools import starmap
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 import cadquery as cq
 import numpy as np
@@ -36,7 +40,7 @@ class _Vector:
 
     def __init__(self, x=0.0, y=0.0, z=0.0):
         # Allow construction from a single iterable (e.g. numpy array, list, tuple)
-        if hasattr(x, "__iter__"):
+        if isinstance(x, (tuple, list, np.ndarray)):
             x, y, z = x
         self.x, self.y, self.z = float(x), float(y), float(z)
 
@@ -121,11 +125,7 @@ class _CQPlacement:
     def multVec(self, vec) -> _Vector:
         """Apply rotation + translation; returns a Base.Vector-compatible vector."""
         v = np.asarray(list(vec) if hasattr(vec, "__iter__") else [vec], dtype=float)
-        out = self._rot_matrix() @ v + np.array([
-            self.Base.x,
-            self.Base.y,
-            self.Base.z,
-        ])
+        out = self._rot_matrix() @ v + np.array([self.Base.x, self.Base.y, self.Base.z])
         return _Vector(*out)
 
     def inverse(self):
@@ -169,9 +169,7 @@ Base = _BaseModule()
 
 
 def make_placement(
-    base=(0.0, 0.0, 0.0),
-    axis=(0.0, 0.0, 1.0),
-    angle: float = 0.0,
+    base=(0.0, 0.0, 0.0), axis=(0.0, 0.0, 1.0), angle: float = 0.0
 ) -> _CQPlacement:
     """Create a placement.  *angle* is in degrees (FreeCAD convention)."""
     return _CQPlacement(base=list(base), axis=list(axis), angle_rad=math.radians(angle))
@@ -242,8 +240,7 @@ def move_placement(placement: _CQPlacement, vector) -> None:
 
 
 def make_plane(
-    base: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    base: Iterable[float] = (0.0, 0.0, 0.0), axis: Iterable[float] = (0.0, 0.0, 1.0)
 ) -> _CQPlane:
     """Create a plane from a base point and normal axis (axis is normalized)."""
     n = np.asarray(axis, dtype=float)
@@ -254,9 +251,9 @@ def make_plane(
 
 
 def make_plane_from_3_points(
-    point1: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    point2: tuple[float, float, float] = (1.0, 0.0, 0.0),
-    point3: tuple[float, float, float] = (0.0, 1.0, 0.0),
+    point1: Iterable[float] = (0.0, 0.0, 0.0),
+    point2: Iterable[float] = (1.0, 0.0, 0.0),
+    point3: Iterable[float] = (0.0, 1.0, 0.0),
 ) -> _CQPlane:
     """Create a plane defined by three non-collinear points."""
     p1 = np.asarray(point1, dtype=float)

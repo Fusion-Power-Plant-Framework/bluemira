@@ -11,18 +11,19 @@ Finite element method utilities
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
+import dolfinx
 import gmsh
 import matplotlib.pyplot as plt
 import matplotlib.tri as tr
 import numpy as np
+import pyvista
 import ufl
-from dolfinx import cpp, geometry, plot
+from dolfinx import cpp, default_scalar_type, geometry
 from dolfinx.fem import (
     Constant,
     Expression,
@@ -37,13 +38,15 @@ from dolfinx.io import gmshio
 from dolfinx.mesh import entities_to_geometry
 from dolfinx.plot import vtk_mesh
 from mpi4py import MPI
-from petsc4py import PETSc
 
 from bluemira.base.look_and_feel import bluemira_debug, bluemira_warn
+from bluemira.display.displayer import ViewerBackend
 
 if TYPE_CHECKING:
     import numpy.typing as npt
     from dolfinx.mesh import Mesh
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 old_m_to_m = gmshio.model_to_mesh
 
@@ -112,7 +115,7 @@ def model_to_mesh(
 
 def extract_geometry(
     func: Callable[[type[gmsh.model]], np.ndarray],
-    dimensions: Iterable[int],
+    dimensions: Sequence[int] | np.ndarray,
     model: type[gmsh.model],
 ):
     """
@@ -127,8 +130,9 @@ def extract_geometry(
         Extracted model geometry.
     """
     x = func(model)
-    if any(dimensions != np.arange(len(dimensions))):
-        return x[:, dimensions]
+    dim_arr = np.asarray(dimensions)
+    if np.any(dim_arr != np.arange(len(dim_arr))):
+        return x[:, dim_arr]
     return x
 
 
@@ -157,25 +161,27 @@ class BluemiraFemFunction(Function):
     replaced simply by BluemiraFemFunction.
     """
 
+    dx: Any
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._bb_tree = calc_bb_tree(self.function_space.mesh)
 
-    def interpolate(self, u, cells=None):
+    def interpolate(self, u0, cells0=None, cells1=None):
         """Interpolate function and cache bb_tree"""
-        if cells is None:
+        if cells0 is None:
             mesh = self.function_space.mesh
             cell_map = mesh.topology.index_map(mesh.topology.dim)
             num_cells_on_proc = cell_map.size_local + cell_map.num_ghosts
-            cells = np.arange(num_cells_on_proc, dtype=np.int32)
+            cells0 = np.arange(num_cells_on_proc, dtype=np.int32)
 
-        if hasattr(u, "function_space"):
+        if hasattr(u0, "function_space"):
             nmm = create_interpolation_data(
-                self.function_space, u.function_space, cells, padding=1e-8
+                self.function_space, u0.function_space, cells0, padding=1e-8
             )
-            super().interpolate_nonmatching(u, cells, interpolation_data=nmm)
+            super().interpolate_nonmatching(u0, cells0, interpolation_data=nmm)
         else:
-            super().interpolate(u, cells)
+            super().interpolate(u0, cells0, cells1)
         calc_bb_tree(self.function_space.mesh)
 
     def __call__(self, points: np.ndarray):
@@ -313,7 +319,7 @@ def calculate_area(
     :
         area of the subdomain
     """
-    return integrate_f(Constant(mesh, PETSc.ScalarType(1)), mesh, boundaries, tag)
+    return integrate_f(Constant(mesh, default_scalar_type(1)), mesh, boundaries, tag)
 
 
 def integrate_f(
@@ -354,59 +360,6 @@ def integrate_f(
     )
 
 
-# Plotting method for scalar field.
-# Not really clear how to manage pyvista plots. Left here just as reference
-# for a better future implementation.
-@contextmanager
-def pyvista_plot_show_save(filename: str = "field.svg"):
-    """Show or save figure from pyvista
-
-    Yields
-    ------
-    :
-        the pyvista plotter
-    """
-    import pyvista  # noqa: PLC0415
-
-    plotter = pyvista.Plotter(off_screen=pyvista.OFF_SCREEN)
-
-    try:
-        yield plotter
-    finally:
-        if pyvista.OFF_SCREEN:
-            plotter.screenshot(filename)
-        else:
-            plotter.show()
-
-
-def plot_fem_scalar_field(field: BluemiraFemFunction, filename: str = "field.svg"):
-    """
-    Plot a scalar field given by the dolfinx function "field" in pyvista or in a file.
-
-    Parameters
-    ----------
-    field:
-        function to be plotted
-    filename:
-        file in which the plot is stored
-
-    Notes
-    -----
-    if pyvista.OFF_SCREEN is False the plot is shown on the screen, otherwise
-    the file with the plot is saved.
-    """
-    import pyvista  # noqa: PLC0415
-
-    with pyvista_plot_show_save(filename) as plotter:
-        V = field.function_space  # noqa: N806
-        degree = V.ufl_element().degree()
-        field_grid = pyvista.UnstructuredGrid(*vtk_mesh(V.mesh if degree == 0 else V))
-        field_grid.point_data["Field"] = field.x.array
-        field_grid.set_active_scalars("Field")
-        warp = field_grid.warp_by_scalar("Field", factor=1)
-        _actor = plotter.add_mesh(warp, show_edges=True)
-
-
 def error_L2(  # noqa: N802
     uh: BluemiraFemFunction,
     u_ex: BluemiraFemFunction | Expression,
@@ -443,7 +396,7 @@ def error_L2(  # noqa: N802
     # Interpolate exact solution, special handling if exact solution
     # is a ufl expression or a python lambda function
     u_ex_W = BluemiraFemFunction(W)  # noqa: N806
-    if not isinstance(u_ex, ufl.core.expr.Expr):
+    if not isinstance(u_ex, ufl.core.expr.Expr):  # type:ignore[ty:possibly-missing-submodule]
         u_expr = Expression(u_ex, W.element.interpolation_points())
         u_ex_W.interpolate(u_expr)
     else:
@@ -483,7 +436,11 @@ def eval_f(function: Function, points: np.ndarray) -> tuple[np.ndarray, ...]:
     """
     mesh = function.function_space.mesh
 
-    bb_tree = function._bb_tree if hasattr(function, "_bb_tree") else calc_bb_tree(mesh)
+    bb_tree = (
+        function._bb_tree
+        if isinstance(function, BluemiraFemFunction)
+        else calc_bb_tree(mesh)
+    )
     cells = []
     points_on_proc = []
 
@@ -532,7 +489,7 @@ def plot_scalar_field(
     contour: bool = True,
     tofill: bool = True,
     **kwargs,
-) -> dict[str, plt.Axes | None]:
+) -> dict[str, Axes | tr.TriContourSet | None]:
     """
     Plot a scalar field from numpy arrays.
 
@@ -561,7 +518,7 @@ def plot_scalar_field(
     if ax is None:
         fig, ax = plt.subplots()
     else:
-        fig = ax.get_figure()
+        fig = cast("Figure", ax.get_figure())
 
     defaults = {"linewidths": 2, "colors": "k"}
     contour_kwargs = {**defaults, **kwargs}
@@ -616,7 +573,7 @@ def read_from_msh(
 
     """
     with patch("dolfinx.io.gmshio.model_to_mesh", new=model_to_mesh):
-        return gmshio.read_from_msh(filename, comm, rank, gdim, partitioner)
+        return gmshio.read_from_msh(filename, comm, rank, cast("int", gdim), partitioner)
 
 
 @dataclass
@@ -718,7 +675,7 @@ def compute_B_from_Psi(
     W0 = functionspace(mesh, (*eltype, (mesh.geometry.dim,)))  # noqa: N806
     B0 = BluemiraFemFunction(W0)
 
-    x_0 = ufl.SpatialCoordinate(mesh)[0]
+    x_0 = cast("Any", ufl.SpatialCoordinate(mesh))[0]
 
     B_expr = Expression(
         ufl.as_vector((-psi.dx(1) / (2 * np.pi * x_0), psi.dx(0) / (2 * np.pi * x_0))),
@@ -737,34 +694,127 @@ def compute_B_from_Psi(
     return B
 
 
-def plot_meshtags(
+# Plotting functions
+
+
+def _show_plotter(plotter):
+    """Display a PyVista plotter using the appropriate viewer backend."""
+    plotter.show(
+        jupyter_backend=(
+            "trame" if ViewerBackend.DEFAULT is ViewerBackend.JUPYTER else None
+        )
+    )
+
+
+def _add_grid_to_plotter(
+    plotter,
+    grid,
+    *,
+    color: str | None = None,
+    edge_color: str | None = None,
+    show_edges: bool = True,
+    line_width: float | None = 1.0,
+    show_scalar_bar: bool = True,
+    cmap: str | None = None,
+):
+    """Add a mesh grid to a PyVista plotter."""
+    plotter.add_mesh(
+        grid,
+        color=color,
+        edge_color=edge_color,
+        show_edges=show_edges,
+        line_width=line_width,
+        show_scalar_bar=show_scalar_bar,
+        cmap=cmap,
+    )
+    plotter.renderer.view_xy()
+
+
+def _plot_grid(grid, *, show: bool = True, filename: str | None = None, **mesh_options):
+    """Create and display or return a PyVista plotter for a grid."""
+    plotter = pyvista.Plotter(off_screen=pyvista.OFF_SCREEN)
+
+    _add_grid_to_plotter(plotter, grid, **mesh_options)
+
+    if filename is not None and pyvista.OFF_SCREEN:
+        plotter.screenshot(filename)
+    elif show:
+        _show_plotter(plotter)
+
+
+def plot_mesh(
     mesh: Mesh,
     meshtags: cpp.mesh.MeshTags_float64 | cpp.mesh.MeshTags_int32 | None = None,
-    filename: str = "meshtags.svg",
+    *,
+    show: bool = True,
+    filename: str | None = None,
+    color: str = "lightblue",
+    edge_color: str = "darkslategray",
+    line_width: float = 1.0,
+    cmap: str = "viridis",
 ):
     """
-    Plot dolfinx mesh with markers using pyvista.
+    Plot a Bluemira mesh using PyVista, optionally displaying cell markers.
+
+    The function-space VTK conversion is used to avoid diagonal lines
+    appearing on quadrilateral meshes (PyVista issue #6630).
 
     Parameters
     ----------
     mesh:
-        Mesh
+        Bluemira mesh.
     meshtags:
-        Mesh tags
+        Optional DOLFINx cell tags.
+    show:
+        Whether to display the plot immediately.
     filename:
-        Full path for plot save
+        Optional path for saving an off-screen screenshot.
     """
-    # Create VTK mesh
-    import pyvista  # noqa: PLC0415
+    space = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
+    grid = pyvista.UnstructuredGrid(*vtk_mesh(space))
 
-    cells, types, x = plot.vtk_mesh(mesh)
-    grid = pyvista.UnstructuredGrid(cells, types, x)
-
-    # Attach the cells tag data to the pyvita grid
     if meshtags is not None:
-        grid.cell_data["Marker"] = meshtags.values
+        num_local_cells = mesh.topology.index_map(mesh.topology.dim).size_local
+        grid.cell_data["Marker"] = meshtags.values[meshtags.indices < num_local_cells]
         grid.set_active_scalars("Marker")
 
-    with pyvista_plot_show_save(filename) as plotter:
-        plotter.add_mesh(grid, show_edges=True, show_scalar_bar=False)
-        plotter.view_xy()
+    _plot_grid(
+        grid,
+        show=show,
+        filename=filename,
+        color=color if meshtags is None else None,
+        edge_color=edge_color,
+        line_width=line_width,
+        cmap=cmap if meshtags is not None else None,
+    )
+
+
+def plot_fem_scalar_field(field: BluemiraFemFunction, filename: str = "field.svg"):
+    """
+    Plot a scalar field given by the dolfinx function "field" in pyvista or in a file.
+
+    Parameters
+    ----------
+    field:
+        function to be plotted
+    filename:
+        file in which the plot is stored
+
+    Notes
+    -----
+    if pyvista.OFF_SCREEN is False the plot is shown on the screen, otherwise
+    the file with the plot is saved.
+    """
+    V = field.function_space  # noqa: N806
+    degree = V.ufl_element().degree()
+
+    if degree == 0:
+        field_grid = pyvista.UnstructuredGrid(*vtk_mesh(V.mesh, V.mesh.topology.dim))
+        field_grid.cell_data["Field"] = field.x.array
+    else:
+        field_grid = pyvista.UnstructuredGrid(*vtk_mesh(V))
+        field_grid.point_data["Field"] = field.x.array
+
+    field_grid.set_active_scalars("Field")
+    warp = field_grid.warp_by_scalar("Field", factor=1)
+    _plot_grid(warp, show=True, filename=filename)

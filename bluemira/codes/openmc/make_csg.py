@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import chain, pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast, overload
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,8 +22,9 @@ import openmc.region
 from bluemira.codes.openmc.material import CellType
 from bluemira.geometry.constants import D_TOLERANCE
 from bluemira.geometry.error import GeometryError
-from bluemira.geometry.solid import BluemiraSolid
+from bluemira.geometry.face import BluemiraFace
 from bluemira.geometry.tools import (
+    CurveType,
     is_convex,
     make_circle_arc_3P,
     make_polygon,
@@ -64,7 +65,6 @@ if TYPE_CHECKING:
         StraightLineInfo,
         WireInfoList,
     )
-
 
 # Found to work by trial and error. I'm sorry.
 SHRINK_DISTANCE = 0.0005  # [m] = 0.05cm = 0.5 mm
@@ -150,8 +150,8 @@ def plot_surfaces(surfaces_list: list[openmc.Surface], ax=None):
         plot_surface_at_1000cm(ax, surface, color_num=i)
     ax.legend()
     ax.set_aspect("equal")
-    ax.set_ylim([-1000, 1000])
-    ax.set_xlim([-1000, 1000])
+    ax.set_ylim(-1000.0, 1000.0)
+    ax.set_xlim(-1000.0, 1000.0)
     return ax
 
 
@@ -257,11 +257,11 @@ def torus_from_3points(
     surface_id, name:
         See openmc.Surface
     """
-    point1 = point1[0], 0, point1[-1]
-    point2 = point2[0], 0, point2[-1]
-    point3 = point3[0], 0, point3[-1]
-    circle = make_circle_arc_3P(point1, point2, point3)
-    cad_circle = circle.shape.OrderedEdges[0].Curve
+    p1 = (float(point1[0]), 0.0, float(point1[-1]))
+    p2 = (float(point2[0]), 0.0, float(point2[-1]))
+    p3 = (float(point3[0]), 0.0, float(point3[-1]))
+    circle = make_circle_arc_3P(p1, p2, p3)
+    cad_circle = circle.shape.OrderedEdges[0].Curve  # type: ignore[ty:missing-union-attribute]
     center, radius = cad_circle.Center, cad_circle.Radius
     return torus_from_circle(
         [center[0], center[-1]], radius, surface_id=surface_id, name=name
@@ -269,7 +269,7 @@ def torus_from_3points(
 
 
 def torus_from_circle(
-    center: Sequence[float],
+    center: Sequence[float] | npt.NDArray,
     minor_radius: float,
     surface_id: int | None = None,
     name: str = "",
@@ -293,7 +293,7 @@ def torus_from_circle(
 
 
 def z_torus(
-    center: npt.ArrayLike,
+    center: Sequence[float],
     minor_radius: float,
     surface_id: int | None = None,
     name: str = "",
@@ -610,7 +610,7 @@ def make_dividing_surface(csg, component):
 
 def blanket_and_divertor_outer_regions(
     csg, blanket, divertor, *, control_id: bool = False
-) -> openmc.Region:
+) -> tuple[openmc.Region, openmc.Region]:
     """
     Get the entire tokamak's poloidal cross-section (everything inside
     self.geom.boundary) as an openmc.Region.
@@ -629,7 +629,13 @@ def blanket_and_divertor_outer_regions(
     return blanket_outer, divertor_outer
 
 
-def plasma_void(csg, blanket, divertor, *, control_id: bool = False) -> openmc.Region:
+def plasma_void(
+    csg,
+    blanket: BlanketCellArray,
+    divertor: DivertorCellArray,
+    *,
+    control_id: bool = False,
+) -> openmc.Region:
     """Get the plasma chamber's poloidal cross-section
 
     Raises
@@ -816,7 +822,7 @@ class BluemiraNeutronicsCSG:
         point2: npt.NDArray[np.float64],
         surface_id: int | None = None,
         name: str = "",
-    ) -> openmc.Surface | openmc.model.ZConeOneSided | None:
+    ) -> openmc.Surface | None:
         """
         Create either a cylinder, a cone, or a surface from 2 points using only the
         rz coordinates of any two points on it.
@@ -850,12 +856,15 @@ class BluemiraNeutronicsCSG:
         slope = dz / dr
         z_intercept = -slope * point1[0] + point1[-1]
         return openmc.ZCone(
-            z0=z_intercept, r2=slope**-2, surface_id=surface_id, name=name
+            z0=z_intercept.item(),
+            r2=slope.item() ** -2,
+            surface_id=surface_id,
+            name=name,
         )
 
     def surface_from_straight_line(
         self,
-        straight_line_info: StraightLineInfo,
+        straight_line_info: StraightLineInfo | CircleInfo,
         surface_id: int | None = None,
         name: str = "",
     ):
@@ -1054,8 +1063,8 @@ class BluemiraNeutronicsCSG:
     def choose_region(
         self,
         surface: openmc.Surface
-        | tuple[openmc.Surface]
-        | tuple[openmc.Surface | openmc.ZTorus],
+        | tuple[openmc.Surface, ...]
+        | openmc.model.ZConeOneSided,
         vertices_array: npt.NDArray,
         *,
         control_id: bool = False,
@@ -1105,7 +1114,10 @@ class BluemiraNeutronicsCSG:
     def region_from_surface_series(
         self,
         series_of_surfaces: Sequence[
-            openmc.Surface | tuple[openmc.Surface, openmc.ZTorus | None] | None
+            openmc.Surface
+            | tuple[openmc.Surface, ...]
+            | openmc.model.ZConeOneSided
+            | None
         ],
         vertices_array: npt.NDArray,
         *,
@@ -1157,11 +1169,11 @@ class BlanketCell(openmc.Cell):
 
     def __init__(
         self,
-        exterior_surface: openmc.Surface,
-        ccw_surface: openmc.Surface,
-        cw_surface: openmc.Surface,
-        interior_surface: openmc.Surface | None,
-        vertices: Coordinates,
+        exterior_surface: openmc.Surface | openmc.model.ZConeOneSided,
+        ccw_surface: openmc.Surface | openmc.model.ZConeOneSided,
+        cw_surface: openmc.Surface | openmc.model.ZConeOneSided,
+        interior_surface: openmc.Surface | openmc.model.ZConeOneSided | None,
+        vertices: Coordinates | npt.NDArray,
         csg: BluemiraNeutronicsCSG,
         cell_id: int | None = None,
         name: str = "",
@@ -1256,7 +1268,13 @@ class BlanketCellStack:
         """Number of cells in stack"""
         return len(self.cell_stack)
 
-    def __getitem__(self, index_or_slice) -> list[BlanketCell] | BlanketCell:
+    @overload
+    def __getitem__(self, index_or_slice: int) -> BlanketCell: ...
+    @overload
+    def __getitem__(self, index_or_slice: slice) -> list[BlanketCell]: ...
+    def __getitem__(
+        self, index_or_slice: int | slice
+    ) -> list[BlanketCell] | BlanketCell:
         """Get cell from stack"""
         return self.cell_stack[index_or_slice]
 
@@ -1330,7 +1348,7 @@ class BlanketCellStack:
         return self._interfaces
 
     def get_overall_region(
-        self, csg: BluemiraNeutronicsCSG, *, control_id: bool = False
+        self, csg: BluemiraNeutronicsCSG | None = None, *, control_id: bool = False
     ) -> openmc.Region:
         """
         Calculate the region covering the entire cell stack.
@@ -1346,6 +1364,8 @@ class BlanketCellStack:
         GeometryError
             Vertices must be convex
         """
+        if csg is None:
+            csg = BluemiraNeutronicsCSG()
         vertices = np.vstack((
             self.cell_stack[0].vertex.T[(1, 2),],
             self.cell_stack[-1].vertex.T[(3, 0),],
@@ -1367,8 +1387,8 @@ class BlanketCellStack:
     def from_pre_cell(
         cls,
         pre_cell: PreCell,
-        ccw_surface: openmc.Surface,
-        cw_surface: openmc.Surface,
+        ccw_surface: openmc.Surface | openmc.model.ZConeOneSided,
+        cw_surface: openmc.Surface | openmc.model.ZConeOneSided,
         depth_series: npt.NDArray,
         csg: BluemiraNeutronicsCSG,
         fill_lib: MaterialsLibrary,
@@ -1411,10 +1431,10 @@ class BlanketCellStack:
             Incorrect number of edges on external wire
         """
         # check exterior wire is correct
-        ext_curve_comp = pre_cell.exterior_wire.shape.OrderedEdges
+        ext_curve_comp = pre_cell.exterior_wire.edges
         if len(ext_curve_comp) != 1:
             raise TypeError("Incorrect type of BluemiraWire parsed in.")
-        if not ext_curve_comp[0].Curve.TypeId.startswith("Part::GeomLine"):
+        if ext_curve_comp[0].edge_type() is not CurveType.LINE:
             raise NotImplementedError("Not ready to make curved-line cross-section yet!")
 
         # 1. Calculate cut points required to make the surface stack, without actually
@@ -1430,7 +1450,7 @@ class BlanketCellStack:
             pre_cell.cell_walls.ends,
         ])
         # 1.1 perform sanity check
-        directions = np.diff(pre_cell.cell_walls, axis=1)  # shape (2, 1, 2)
+        directions = np.diff(pre_cell.cell_walls.cell_walls, axis=1)  # shape (2, 1, 2)
         dirs = directions[:, 0, :]
         i = "(unspecified)" if blanket_stack_num is None else blanket_stack_num
         cls.check_cut_point_ordering(
@@ -1510,14 +1530,17 @@ class BlanketCellStack:
             zip(wall_cut_pts[1:][layer_mask], cell_types, strict=False)
         ):
             j = k + 1  # = range(1, M+1)
-            if j > 1:
+            if j > 1 and isinstance(int_surf, openmc.Surface):
                 int_surf.name = (
                     f"{cell_type}-{cell_type.name} "
                     f"interface boundary of blanket cell stack {i}"
                 )
-            ext_surf = csg.surface_from_2points(
-                *points,
-                surface_id=surface_ids[j],  # up to M+1
+            ext_surf = cast(
+                "openmc.Surface",
+                csg.surface_from_2points(
+                    *points,
+                    surface_id=surface_ids[j],  # up to M+1
+                ),
             )
             cell_stack.append(
                 BlanketCell(
@@ -1533,7 +1556,8 @@ class BlanketCellStack:
                 )
             )
             int_surf = ext_surf
-        int_surf.name = "vacuum-vessel-facing surface"
+        if isinstance(int_surf, openmc.Surface):
+            int_surf.name = "vacuum-vessel-facing surface"
 
         return cls(cell_stack)
 
@@ -1581,7 +1605,13 @@ class BlanketCellArray:
         """Number of cell stacks"""
         return len(self.blanket_cell_array)
 
-    def __getitem__(self, index_or_slice) -> list[BlanketCellStack] | BlanketCellStack:
+    @overload
+    def __getitem__(self, index_or_slice: int) -> BlanketCellStack: ...
+    @overload
+    def __getitem__(self, index_or_slice: slice) -> list[BlanketCellStack]: ...
+    def __getitem__(
+        self, index_or_slice: int | slice
+    ) -> list[BlanketCellStack] | BlanketCellStack:
         """Get cell stack"""
         return self.blanket_cell_array[index_or_slice]
 
@@ -1732,8 +1762,8 @@ class BlanketCellArray:
 
             stack = BlanketCellStack.from_pre_cell(
                 pre_cell,
-                ccw_surf,
-                cw_surf,
+                cast("openmc.Surface", ccw_surf),
+                cast("openmc.Surface", cw_surf),
                 get_depth_values(pre_cell, blanket_dimensions),
                 csg=csg,
                 fill_lib=materials,
@@ -1824,7 +1854,8 @@ class DivertorCell(openmc.Cell):
         GeometryError
             Volume is negative
         """
-        half_solid = BluemiraSolid(revolve_shape(self.outline))
+        half_solid = revolve_shape(BluemiraFace(self.outline))
+
         cm3_volume = to_cm3(half_solid.volume * 2)
         if cm3_volume <= 0:
             raise GeometryError("Volume (as calculated by FreeCAD) is negative!")
@@ -1918,37 +1949,37 @@ class DivertorCellStack:
         #         raise ValueError("Expected a contiguous stack of cells!")
 
     @property
-    def interior_surfaces(self):
+    def interior_surfaces(self) -> list[tuple[openmc.Surface]]:
         """Get interior surfaces"""
         return self.cell_stack[0].interior_surfaces
 
     @property
-    def exterior_surfaces(self):
+    def exterior_surfaces(self) -> list[tuple[openmc.Surface]]:
         """Get exterior surfaces"""
         return self.cell_stack[-1].exterior_surfaces
 
     @property
-    def ccw_surface(self):
+    def ccw_surface(self) -> openmc.Surface:
         """Get counter clockwise surface"""
         return self.cell_stack[-1].ccw_surface
 
     @property
-    def cw_surface(self):
+    def cw_surface(self) -> openmc.Surface:
         """Get clockwise surface"""
         return self.cell_stack[-1].cw_surface
 
     @property
-    def exterior_wire(self):
+    def exterior_wire(self) -> WireInfoList:
         """Alias to find the outermost cell's exterior_wire"""
         return self.cell_stack[-1].exterior_wire
 
     @property
-    def interior_wire(self):
+    def interior_wire(self) -> WireInfoList:
         """Alias to find the innermost cell's interior_wire"""
         return self.cell_stack[0].interior_wire
 
     @property
-    def interfaces(self):
+    def interfaces(self) -> list[list[tuple[openmc.Surface]]]:
         """
         All of the radial surfaces, including the innermost (exposed to plasma) and
         outermost (facing the vacuum vessel); arranged in that order (from innermost to
@@ -1963,7 +1994,13 @@ class DivertorCellStack:
         """Length of DivertorCellStack"""
         return len(self.cell_stack)
 
-    def __getitem__(self, index_or_slice) -> list[DivertorCell] | DivertorCell:
+    @overload
+    def __getitem__(self, index_or_slice: int) -> DivertorCell: ...
+    @overload
+    def __getitem__(self, index_or_slice: slice) -> list[DivertorCell]: ...
+    def __getitem__(
+        self, index_or_slice: int | slice
+    ) -> list[DivertorCell] | DivertorCell:
         """Get item for DivertorCellStack"""
         return self.cell_stack[index_or_slice]
 
@@ -2157,7 +2194,13 @@ class DivertorCellArray:
         """Length of DivertorCellArray"""
         return len(self.cell_array)
 
-    def __getitem__(self, index_or_slice) -> list[DivertorCellStack] | DivertorCellStack:
+    @overload
+    def __getitem__(self, index_or_slice: int) -> DivertorCellStack: ...
+    @overload
+    def __getitem__(self, index_or_slice: slice) -> list[DivertorCellStack]: ...
+    def __getitem__(
+        self, index_or_slice: int | slice
+    ) -> list[DivertorCellStack] | DivertorCellStack:
         """Get item for DivertorCellArray"""
         return self.cell_array[index_or_slice]
 
@@ -2171,7 +2214,7 @@ class DivertorCellArray:
             super().__repr__().replace(" at ", f" of {len(self)} DivertorCellStacks at")
         )
 
-    def interior_surfaces(self) -> list[openmc.Surface]:
+    def interior_surfaces(self) -> list[tuple[openmc.Surface]]:
         """
         Get all of the innermost (plasm-facing) surface.
         Runs clockwise.
@@ -2180,7 +2223,7 @@ class DivertorCellArray:
             chain.from_iterable([surf_stack[0] for surf_stack in self.radial_surfaces])
         )
 
-    def exterior_surfaces(self) -> list[openmc.Surface]:
+    def exterior_surfaces(self) -> list[tuple[openmc.Surface]]:
         """
         Get all of the outermost (vacuum-vessel-facing) surface.
         Runs clockwise.
@@ -2233,7 +2276,7 @@ class DivertorCellArray:
             :func:`~bluemira.radiation_transport.neutronics.make_csg.region_from_surface_series`
         """
         return openmc.Union([
-            stack[0].exclusion_zone(
+            stack.cell_stack[0].exclusion_zone(
                 away_from_plasma=True,
                 control_id=control_id,
                 additional_test_points=stack.exterior_wire.get_3D_coordinates(),

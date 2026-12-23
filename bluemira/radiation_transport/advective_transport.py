@@ -19,11 +19,10 @@ from numpy import typing as npt
 
 import bluemira.radiation_transport.flux_surfaces_maker as fsm
 from bluemira.base.constants import EPS
-from bluemira.base.look_and_feel import bluemira_warn
+from bluemira.base.look_and_feel import bluemira_print, bluemira_warn
 from bluemira.display.plotter import Zorder, plot_coordinates
 from bluemira.geometry.coordinates import Coordinates, coords_plane_intersect
 from bluemira.geometry.plane import BluemiraPlane
-from bluemira.geometry.tools import make_polygon
 from bluemira.radiation_transport.error import AdvectionTransportError
 from bluemira.radiation_transport.flux_surfaces_maker import (
     _clip_flux_surfaces,
@@ -56,6 +55,15 @@ class ChargedParticleSolver:
         (default: 0.001).
     """
 
+    first_wall: Coordinates
+    flux_surfaces_ob_down: list[PartialOpenFluxSurface] | None
+    flux_surfaces_ob_up: list[PartialOpenFluxSurface] | None
+    flux_surfaces_ib_down: list[PartialOpenFluxSurface] | None
+    flux_surfaces_ib_up: list[PartialOpenFluxSurface] | None
+    x_sep_omp: float
+    x_sep_imp: float
+    result: tuple[np.ndarray, ...]
+
     def __init__(
         self,
         config: ChargedParticleSolverParams | dict[str, float],
@@ -69,14 +77,10 @@ class ChargedParticleSolver:
         self.dx_mp = dx_mp
 
         # Constructors
-        self.first_wall = None
         self.flux_surfaces_ob_down = None
         self.flux_surfaces_ob_up = None
         self.flux_surfaces_ib_down = None
         self.flux_surfaces_ib_up = None
-        self.x_sep_omp = None
-        self.x_sep_imp = None
-        self.result = None
 
         # Pre-processing
         self.psi_n_tol = psi_n_tol
@@ -139,7 +143,9 @@ class ChargedParticleSolver:
                 " in either the lower or upper directions."
             )
 
-    def _process_first_wall(self, first_wall):
+    def _process_first_wall(
+        self, first_wall: Coordinates
+    ) -> tuple[Coordinates, npt.NDArray, npt.NDArray]:
         """
         Force working first wall geometry to be closed and counter-clockwise.
 
@@ -151,11 +157,21 @@ class ChargedParticleSolver:
             the internal intersection coordinate
         out_intersection:
             the external intersection coordinate
+
+        Raises
+        ------
+        AdvectionTransportError
+            If first wall does not intersect the midplane in at least 2 points
         """
         first_wall = _process_first_wall(first_wall)
 
-        int_intersection = coords_plane_intersect(first_wall, self._yz_plane)[0]
-        out_intersection = coords_plane_intersect(first_wall, self._yz_plane)[1]
+        intersections = coords_plane_intersect(first_wall, self._yz_plane)
+        if intersections is None or len(intersections) < 2:  # noqa: PLR2004
+            raise AdvectionTransportError(
+                "First wall does not intersect the midplane in at least 2 points."
+            )
+        int_intersection = intersections[0]
+        out_intersection = intersections[1]
 
         return first_wall, int_intersection, out_intersection
 
@@ -235,20 +251,22 @@ class ChargedParticleSolver:
             )
         )
 
-    def _clip_flux_surfaces(self, first_wall):
+    def _clip_flux_surfaces(self, first_wall: Coordinates):
         """
         Clip the flux surfaces to a first wall. Catch the cases where no intersections
         are found.
         """
-        _clip_flux_surfaces(
-            first_wall,
-            [
+        groups = [
+            g
+            for g in (
                 self.flux_surfaces_ob_down,
                 self.flux_surfaces_ob_up,
                 self.flux_surfaces_ib_down,
                 self.flux_surfaces_ib_up,
-            ],
-        )
+            )
+            if g is not None
+        ]
+        _clip_flux_surfaces(first_wall, tuple(groups))
 
     def _no_wall_intersection_region(
         self, x_up_inter, z_up_inter, x_down_inter, z_down_inter, *, lfs=True
@@ -258,49 +276,83 @@ class ChargedParticleSolver:
 
         Returns
         -------
-        x_reg_inter:
-            the x region intersection point
-        z_reg_inter:
-            the z region intersection point
-        wire_length:
-            the length of the wire
+        :
+            x-coords for no intersection region
+        :
+            z-coords for no intersection region
+        length:
+            length of the no intersection region
+
+        Raises
+        ------
+        AdvectionTransportError
+            If first wall has not been initialized
         """
-        up_end_i = self.first_wall.argmin(np.array([x_up_inter[-1], 0, z_up_inter[-1]]))
-        down_end_i = self.first_wall.argmin(
-            np.array([x_down_inter[-1], 0, z_down_inter[-1]])
+        # Get wall xyz array and angle on poloidal plane
+        xyz_wall = (
+            self.first_wall.xyz[:, self.first_wall.x >= self._o_point.x]
+            if lfs
+            else self.first_wall.xyz[:, self.first_wall.x <= self._o_point.x]
         )
+        theta_wall = np.arctan2(xyz_wall[2], xyz_wall[0])
 
-        if up_end_i != down_end_i:
-            reg_i = np.nonzero(
-                (self.first_wall.z < self.first_wall.z[up_end_i])
-                & (self.first_wall.z >= self.first_wall.z[down_end_i])
-                & (
-                    (self.first_wall.x > self._o_point.x)
-                    if lfs
-                    else (self.first_wall.x < self._o_point.x)
-                )
-            )[0]
+        # Get angles of upper and lower intersection points closest to
+        # the OMP for LFS and the IMP for HFS
+        theta_lower = np.arctan2(z_down_inter, x_down_inter)
+        theta_upper = np.arctan2(z_up_inter, x_up_inter)
+        theta_max_lower = min(theta_lower, key=abs) if lfs else max(theta_lower, key=abs)
+        theta_max_upper = min(theta_upper, key=abs) if lfs else max(theta_upper, key=abs)
 
-            x_reg_inter = self.first_wall.x[reg_i]
-            z_reg_inter = self.first_wall.z[reg_i]
+        # xyz of wall points that fall between the upper an lower
+        # intersections at the midplane
+        xyz_wall_mp = xyz_wall[
+            :, (theta_wall < theta_max_upper) & (theta_wall > theta_max_lower)
+        ]
 
-            reg_wire = make_polygon(self.first_wall.T[reg_i])
-            wire_length = reg_wire.length
+        # If there are multiple points on the wall then
+        # calculate the length
+        if len(xyz_wall_mp[0]) > 1:
+            ds = np.sqrt(np.diff(xyz_wall_mp[0]) ** 2 + np.diff(xyz_wall_mp[2]) ** 2)
+            length = np.sum(ds)
+            return xyz_wall_mp[0], xyz_wall_mp[2], float(length)
 
-        else:
-            mid_i = self.first_wall.argmin(
-                np.array([x_down_inter[-1], 0, z_down_inter[-1]])
-            )
-            x_reg_inter = self.first_wall.x[mid_i]
-            z_reg_inter = self.first_wall.z[mid_i]
-            reg_wire = make_polygon([
-                [x_up_inter[-1], 0, z_up_inter[-1]],
-                [x_reg_inter, 0, z_reg_inter],
-                [x_down_inter[-1], 0, z_down_inter[-1]],
-            ])
-            wire_length = reg_wire.length
+        # If the first intersection for the lower and upper flux is the same point
+        # then use the angle between the two points closest to the the intersection
+        def next_intersection(theta, theta_max):
+            idx = np.argmin(np.abs(theta - theta_max))
+            if idx == 0:
+                return idx + 1
+            return idx - 1
 
-        return x_reg_inter, z_reg_inter, wire_length
+        if np.isclose(np.abs(theta_max_lower), np.abs(theta_max_upper)):
+            theta_max_lower = theta_lower[
+                next_intersection(theta_lower, theta_max_lower)
+            ]
+            theta_max_upper = theta_upper[
+                next_intersection(theta_upper, theta_max_upper)
+            ]
+
+        # If there one or less point on the wall then find the
+        # approximate distance along the wall between the intersections.
+        # Assume an ~ arc.
+        length = (
+            (theta_max_upper - theta_max_lower)
+            * 2
+            * np.pi
+            * x_up_inter[theta_upper == theta_max_upper]
+        )
+        if len(xyz_wall_mp[0]) > 0:
+            return xyz_wall_mp[0], xyz_wall_mp[2], length.item()
+
+        # and if there are no wall points between intersections...
+        lower_idx = np.nonzero(xyz_wall[2] < 0)[0][
+            np.argmax(xyz_wall[2, xyz_wall[2] < 0])
+        ]
+        upper_idx = np.nonzero(xyz_wall[2] > 0)[0][
+            np.argmin(xyz_wall[2, xyz_wall[2] > 0])
+        ]
+        mid_point = 0.5 * (xyz_wall[:, lower_idx] + xyz_wall[:, upper_idx])
+        return mid_point[0], mid_point[2], length.item()
 
     def analyse(self, first_wall: Coordinates):
         """
@@ -329,8 +381,25 @@ class ChargedParticleSolver:
         on the wall at the mid-plane.
         _analyse_SN and _analyse_DN assume, in the area in proximity of
         the mid-plane, where the outermost flux tube is open, that the
-        remaining power of from the exponential decay is deposited on
+        remaining power from the exponential decay is deposited on
         the wall perpendicularly.
+
+        For each target branch, the implemented mapping is
+
+        .. math::
+
+            q_{\\perp,t}=f_t q_{\\parallel,u}
+            \\frac{B_{p,t}}{B_u}\\sin\\alpha_t,
+
+        where :math:`f_t` is the configured target power fraction,
+        :math:`\\alpha_t` is the poloidal wall incidence angle [rad],
+        and subscripts u and t denote midplane and wall values.
+        See :meth:`_q_par` for the upstream exponential profile.
+        Power not intercepted by traced tubes is spread uniformly over
+        the unconnected midplane wall region using
+        :math:`q_{\\perp,miss}=P_{miss}/(2\\pi R_{wall}L_{wall})`.
+        The area uses the midplane wall radius and poloidal arc length,
+        rather than an exact surface-of-revolution integral.
         """
         (self.first_wall, self.imp_int, self.omp_int) = self._process_first_wall(
             first_wall
@@ -356,6 +425,11 @@ class ChargedParticleSolver:
             The z coordinates of the flux surface intersections
         heat_flux:
             The perpendicular heat fluxes at the intersection points [MW/m^2]
+
+        Raises
+        ------
+        AdvectionTransportError
+            If required calculations or geometries are missing
         """
         self._make_flux_surfaces_ob()
 
@@ -406,6 +480,20 @@ class ChargedParticleSolver:
         if hasattr(x_out_inter, "__len__"):
             heat_flux_x_outb = [heat_flux_x_outb] * len(x_out_inter)
 
+        bluemira_print(
+            "Charged Particle Solver Power Summary\n"
+            "---\n"
+            f"Expected power = {miss_omp + q_omp_int} MW\n"
+            "---\n"
+            f"Missing perpendicular power = {miss_omp} MW\n"
+            "---\n"
+            "Perpendicular heat flux depoisted at OMP points"
+            f" = {heat_flux_x_outb} MW/m^2\n"
+            "---\n"
+            "OB surface area with no flux intersections for"
+            f"perpendicular deposition = {outb_surf} m^2\n"
+        )
+
         return (
             np.concatenate([np.atleast_1d(x_out_inter), x_lfs_inter, x_hfs_inter]),
             np.concatenate([np.atleast_1d(z_out_inter), z_lfs_inter, z_hfs_inter]),
@@ -416,7 +504,7 @@ class ChargedParticleSolver:
             ]),
         )
 
-    def _analyse_DN(self) -> tuple[npt.NDArray[float], ...]:  # noqa: PLR0914
+    def _analyse_DN(self) -> tuple[np.ndarray, ...]:  # noqa: PLR0914
         """
         Calculation for the case of double nulls.
 
@@ -428,6 +516,11 @@ class ChargedParticleSolver:
             The z coordinates of the flux surface intersections
         heat_flux:
             The perpendicular heat fluxes at the intersection points [MW/m^2]
+
+        Raises
+        ------
+        AdvectionTransportError
+            If required calculations or geometries are missing
         """
         self._make_flux_surfaces_ob()
         self._make_flux_surfaces_ib()
@@ -435,23 +528,15 @@ class ChargedParticleSolver:
         # Find the intersections of the flux surfaces with the first wall
         self._clip_flux_surfaces(self.first_wall)
 
-        (
-            x_omp,
-            z_omp,
-            x_lfs_down_inter,
-            z_lfs_down_inter,
-            alpha_lfs_down,
-        ) = self._get_arrays(self.flux_surfaces_ob_down)
+        (x_omp, z_omp, x_lfs_down_inter, z_lfs_down_inter, alpha_lfs_down) = (
+            self._get_arrays(self.flux_surfaces_ob_down)
+        )
         _, _, x_lfs_up_inter, z_lfs_up_inter, alpha_lfs_up = self._get_arrays(
             self.flux_surfaces_ob_up
         )
-        (
-            x_imp,
-            z_imp,
-            x_hfs_down_inter,
-            z_hfs_down_inter,
-            alpha_hfs_down,
-        ) = self._get_arrays(self.flux_surfaces_ib_down)
+        (x_imp, z_imp, x_hfs_down_inter, z_hfs_down_inter, alpha_hfs_down) = (
+            self._get_arrays(self.flux_surfaces_ib_down)
+        )
         _, _, x_hfs_up_inter, z_hfs_up_inter, alpha_hfs_up = self._get_arrays(
             self.flux_surfaces_ib_up
         )
@@ -536,6 +621,27 @@ class ChargedParticleSolver:
         # Calculating mid-outboard and mid-inboard heat flux
         heat_flux_x_outb = miss_omp / outb_surf
         heat_flux_x_inb = miss_imp / inb_surf
+
+        bluemira_print(
+            "Charged Particle Solver Power Summary\n"
+            "---\n"
+            f"Expected IB power = {miss_imp + q_imp_int} MW\n"
+            f"Expected OB power = {miss_omp + q_omp_int} MW\n"
+            "---\n"
+            f"Missing perpendicular IB power = {miss_imp} MW\n"
+            f"Missing perpendicular OB power = {miss_omp} MW\n"
+            "---\n"
+            "Perpendicular heat flux deposited at IMP points"
+            f" = {heat_flux_x_inb} MW/m^2\n"
+            "Perpendicular heat flux depoisted at OMP points"
+            f" = {heat_flux_x_outb} MW/m^2\n"
+            "---\n"
+            "IB surface area with no flux intersections for"
+            f"perpendicular deposition = {inb_surf} m^2\n"
+            "OB surface area with no flux intersections for"
+            f"perpendicular deposition = {outb_surf} m^2\n"
+        )
+
         if hasattr(x_out_inter, "__len__"):
             heat_flux_x_outb = [heat_flux_x_outb] * len(x_out_inter)
         if hasattr(x_in_inter, "__len__"):
@@ -570,12 +676,42 @@ class ChargedParticleSolver:
 
     def _q_par(self, x, dx, B, Bp, *, outboard=True):
         """
-        Calculate the parallel power at the midplane.
+        Calculate the parallel heat-flux density at the midplane.
+
+        Parameters
+        ----------
+        x:
+            Midplane major radius [m].
+        dx:
+            Positive radial distance from the separatrix [m].
+        B:
+            Total midplane magnetic-field magnitude [T].
+        Bp:
+            Poloidal midplane magnetic-field magnitude [T].
+        outboard:
+            Select outboard, rather than inboard, power decay lengths.
 
         Returns
         -------
         :
-            parallel power at the midplane
+            Parallel heat-flux density [MW/m²], before target power splitting.
+
+        Notes
+        -----
+        The near- and far-SOL exponential profiles are normalised by their
+        decay lengths:
+
+        .. math::
+
+            q_{\\parallel,u}(x)=\\frac{B_u}{2\\pi x B_{p,u}}
+            \\left[\\frac{P_n}{\\lambda_n}e^{-\\Delta x/\\lambda_n}
+            +\\frac{P_f}{\\lambda_f}e^{-\\Delta x/\\lambda_f}\\right],
+
+        where :math:`P_n=f_n P_{sep}`, :math:`P_f=(1-f_n)P_{sep}`,
+        :math:`f_n` is ``f_p_sol_near``, and :math:`P_{sep}` is
+        ``P_sep_particle`` [MW]. The selected near/far decay lengths
+        :math:`\\lambda_n,\\lambda_f` are in metres. Positive radius,
+        nonzero poloidal field, and positive decay lengths are assumed.
         """
         p_sol_near = self.params.P_sep_particle * self.params.f_p_sol_near
         p_sol_far = self.params.P_sep_particle * (1 - self.params.f_p_sol_near)
@@ -594,7 +730,7 @@ class ChargedParticleSolver:
             / (Bp * 2 * np.pi * x)
         )
 
-    def plot(self, ax: Axes = None, *, show=False) -> Axes:
+    def plot(self, ax: Axes | None = None, *, show=False) -> Axes:
         """
         Plot the ChargedParticleSolver results.
 
@@ -606,7 +742,8 @@ class ChargedParticleSolver:
         if ax is None:
             _, ax = plt.subplots()
 
-        plot_coordinates(self.first_wall, ax=ax, linewidth=0.5, fill=False)
+        if self.first_wall is not None:
+            plot_coordinates(self.first_wall, ax=ax, linewidth=0.5, fill=False)
         separatrix = self.eq.get_separatrix()
 
         if isinstance(separatrix, Coordinates):
@@ -626,8 +763,7 @@ class ChargedParticleSolver:
             zorder=Zorder.RADIATION.value,
             cmap="plasma",
         )
-        f = ax.figure
-        f.colorbar(cm, label="MW/m²")
+        ax.figure.colorbar(cm, label="MW/m²")
         if show:
             plt.show()
         return ax

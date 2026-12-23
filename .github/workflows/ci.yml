@@ -9,11 +9,12 @@ on:
 
 jobs:
   linter:
-    runs-on: ubuntu-latest
+    runs-on: &runner ubuntu-24.04
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -40,12 +41,11 @@ jobs:
           exit "$exit_code"
 
   docs:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Checkout bluemira-private-data
+      - *checkout
+      - &checkout_priv
+        name: Checkout bluemira-private-data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !github.event.pull_request.head.repo.fork }}
         with:
@@ -63,7 +63,7 @@ jobs:
           fi
 
       - name: Build
-        uses: Fusion-Power-Plant-Framework/fppf-actions/build-action@f94a8de5f658cf65c79e1f143a7a31fb94a05793
+        uses: Fusion-Power-Plant-Framework/fppf-actions/build-action@101ea10a4c6920f6f995a93a2d3685f04b6f99a7
         with:
           python-version: "3.12"
           clone-bluemira: "false"
@@ -80,33 +80,25 @@ jobs:
   test:
     strategy:
       matrix:
-        os: ["ubuntu-latest"]
+        os: [*runner]
         python-version: ["3.11", "3.12"]
         with-process: ["v3.4.1", "process_disabled"]
-        backend: ["freecad"]
+        backend: ["cadquery"]
         include:
-          - os: "ubuntu-latest"
+          - os: *runner
             python-version: "3.11"
             with-process: "process_disabled"
-            backend: "cadquery"
-          - os: "ubuntu-latest"
+            backend: "freecad"
+          - os: *runner
             python-version: "3.12"
             with-process: "process_disabled"
-            backend: "cadquery"
+            backend: "freecad"
 
       fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Checkout bluemira-private-data
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ !github.event.pull_request.head.repo.fork }}
-        with:
-          repository: "Fusion-Power-Plant-Framework/bluemira-private-data"
-          ssh-key: ${{ secrets.BLUEMIRA_PRIVATE_DATA_DEPLOY_KEY }}
-          path: "./bluemira-private-data"
+      - *checkout
+      - *checkout_priv
 
       - name: Move bluemira-private-data
         working-directory: "/home/runner/work/"
@@ -117,7 +109,7 @@ jobs:
             mv bluemira/bluemira/bluemira-private-data bluemira/bluemira-private-data
           fi
       - name: Build
-        uses: Fusion-Power-Plant-Framework/fppf-actions/build-action@f94a8de5f658cf65c79e1f143a7a31fb94a05793
+        uses: Fusion-Power-Plant-Framework/fppf-actions/build-action@101ea10a4c6920f6f995a93a2d3685f04b6f99a7
         with:
           python-version: ${{ matrix.python-version }}
           clone-bluemira: "false"
@@ -128,6 +120,16 @@ jobs:
         uses: ./.github/workflows/actions/process
         with:
           version: ${{ matrix.with-process }}
+
+      - name: Check Typing
+        shell: bash -l {0}
+        run: |
+          echo '```console' >> "$GITHUB_STEP_SUMMARY"
+
+          ty check bluemira --color never --output-format=concise --exit-zero-on-warning 2>&1 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run pytest bluemira
         shell: bash -l {0}
@@ -149,7 +151,7 @@ jobs:
                  tests
 
       - name: Upload test report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ matrix.with-process != 'process_disabled' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

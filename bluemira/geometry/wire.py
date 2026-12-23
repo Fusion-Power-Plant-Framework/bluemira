@@ -10,7 +10,7 @@ Wrapper for FreeCAD Part.Wire objects
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast, overload
 
 import bluemira.codes._geometryapi as cadapi
 from bluemira.base.look_and_feel import LOGGER, bluemira_warn
@@ -52,10 +52,14 @@ class BluemiraWire(BluemiraGeo):
     """
 
     def __init__(
-        self, boundary: Sequence[cadapi.apiWire | BluemiraWire], label: str = ""
+        self,
+        boundary: (
+            cadapi.apiWire | BluemiraWire | Sequence[cadapi.apiWire | BluemiraWire]
+        ),
+        label: str = "",
     ):
         boundary_classes = [type(self), cadapi.apiWire]
-        super().__init__(boundary, label, boundary_classes)
+        super().__init__(boundary, label, boundary_classes)  # type: ignore[ty:invalid-argument-type]
         self._check_orientations()
 
     def _check_orientations(self):
@@ -85,6 +89,13 @@ class BluemiraWire(BluemiraGeo):
             return output
 
         return wrapper
+
+    @property
+    def shape(self) -> cadapi.apiWire:
+        """
+        CAD shape of the wire.
+        """
+        return cast("cadapi.apiWire", super().shape)
 
     def _create_shape(self) -> cadapi.apiWire:
         """
@@ -149,7 +160,10 @@ class BluemiraWire(BluemiraGeo):
             Wire has not been closed
         """
         if not self.is_closed():
-            closure = BluemiraWire(cadapi.wire_closure(self.shape), label)
+            closing_wire = cadapi.wire_closure(self.shape)
+            if closing_wire is None:
+                raise NotClosedWireError("The open boundary has not been closed.")
+            closure = BluemiraWire(closing_wire, label)
             self._boundary.append(closure)
             self._set_boundary(self.boundary)
 
@@ -214,17 +228,18 @@ class BluemiraWire(BluemiraGeo):
             raise GeometryError("Must specify either alpha or distance, not both.")
 
         if distance is None:
+            alpha = cast("float", alpha)
             if alpha < 0.0:
                 bluemira_warn(
                     f"alpha must be between 0 and 1, not: {alpha}, setting to 0.0"
                 )
-                alpha = 0
+                alpha = 0.0
             elif alpha > 1.0:
                 bluemira_warn(
                     f"alpha must be between 0 and 1, not: {alpha}, setting to 1.0"
                 )
                 alpha = 1.0
-            distance = alpha * self.length
+            distance: float = alpha * self.length
 
         return cadapi.wire_value_at(self.shape, distance)
 
@@ -298,6 +313,56 @@ class BluemiraWire(BluemiraGeo):
         """
         return Coordinates(cadapi.end_point(self.shape))
 
+    def edge_type(
+        self, ind: int | None = None
+    ) -> cadapi.CurveType | tuple[cadapi.CurveType, ...]:
+        """Get the type of edge(s) the wire is made from
+
+        Parameters
+        ----------
+        ind:
+            edge index
+
+        Returns
+        -------
+        :
+            edge type(s)
+        """
+        edges = self.edges
+        if ind is None:
+            et = tuple(cadapi.get_edge_type(e.shape) for e in edges)
+            return et[0] if len(et) == 1 else et
+        return cadapi.get_edge_type(edges[ind].shape)
+
+    @overload
+    def edge_data(self, ind: int) -> cadapi.CircleEdgeDT: ...
+
+    @overload
+    def edge_data(
+        self, ind: None = None
+    ) -> cadapi.CircleEdgeDT | tuple[cadapi.CircleEdgeDT, ...]: ...
+
+    def edge_data(
+        self, ind: int | None = None
+    ) -> cadapi.CircleEdgeDT | tuple[cadapi.CircleEdgeDT, ...]:
+        """Get the data for the edge(s) the wire is made from
+
+        Parameters
+        ----------
+        ind:
+            edge index
+
+        Returns
+        -------
+        :
+            edge data(s)
+        """
+        edges = self.edges
+        if ind is None:
+            et = tuple(cadapi.get_edge_data(e.shape) for e in edges)
+            return et[0] if len(et) == 1 else et
+        return cadapi.get_edge_data(edges[ind].shape)
+
     @property
     def vertexes(self) -> Coordinates:
         """
@@ -313,7 +378,7 @@ class BluemiraWire(BluemiraGeo):
         return Coordinates(vertexes)
 
     @property
-    def edges(self) -> tuple[BluemiraWire]:
+    def edges(self) -> tuple[BluemiraWire, ...]:
         """
         The ordered edges of the wire.
         """

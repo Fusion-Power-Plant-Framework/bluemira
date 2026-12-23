@@ -23,7 +23,7 @@ the method used to map the coilset object to the state vector
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -35,12 +35,31 @@ from bluemira.equilibria.optimisation.problem.base import (
     EqCoilsetOptimisationProblem,
 )
 from bluemira.optimisation import Algorithm, AlgorithmType, optimise
+from bluemira.optimisation.error import OptimisationError
 
 if TYPE_CHECKING:
+    from bluemira.equilibria import Equilibrium
     from bluemira.equilibria.coils import CoilSet
     from bluemira.equilibria.optimisation.constraints import UpdateableConstraint
     from bluemira.equilibria.run import MovingCurrentBoundStrategy
     from bluemira.utilities.positioning import PositionMapper
+
+
+def _check_positions_finite(vector: npt.NDArray[np.float64]) -> None:
+    """
+    Stop before non-finite coil positions from the position optimiser reach the
+    coilset and geometry, where they fail with an unrelated error.
+
+    Raises
+    ------
+    OptimisationError
+        If any normalised coil position is NaN or infinite
+    """
+    if not np.all(np.isfinite(vector)):
+        raise OptimisationError(
+            "The position optimiser proposed non-finite normalised coil positions "
+            f"{vector}. It has broken down: check its termination conditions."
+        )
 
 
 class NestedCoilsetPositionCOP(EqCoilsetOptimisationProblem):
@@ -125,7 +144,8 @@ class NestedCoilsetPositionCOP(EqCoilsetOptimisationProblem):
         *,
         keep_history: bool = False,
         check_constraints: bool = False,
-    ):
+        **_kwargs,
+    ) -> CoilsetOptimiserResult:
         """
         Run the optimisation.
 
@@ -159,6 +179,7 @@ class NestedCoilsetPositionCOP(EqCoilsetOptimisationProblem):
 
     def objective(self, vector: npt.NDArray[np.float64]) -> float:
         """Objective function to minimise."""  # noqa: DOC201
+        _check_positions_finite(vector)
         pos_map = self.position_mapper.to_xz_dict(vector)
         self.coilset.set_optimisation_state(coil_position_map=pos_map)
 
@@ -231,7 +252,7 @@ class PulsedNestedPositionCOP(CoilsetOptimisationProblem):
             self.initial_currents = initial_currents / self.sub_opt_problems[0].scale
         else:
             self.initial_currents = np.zeros(coilset.get_control_coils().n_coils())
-        self.debug = {0: debug}
+        self.debug: dict[int, Any] = {0: debug}
         self.iter = {0: 0.0}
         opt_dimension = self.position_mapper.dimension
         self.bounds = (np.zeros(opt_dimension), np.ones(opt_dimension))
@@ -269,15 +290,12 @@ class PulsedNestedPositionCOP(CoilsetOptimisationProblem):
             entry = max(list(debug.keys()))
             value = opt_result.f_x
             sub_opt_prob.eq._remap_greens()
-            sub_opt_prob.eq._clear_OX_points()
-            lcfs = sub_opt_prob.eq.get_LCFS()
+            cast("Equilibrium", sub_opt_prob.eq)._clear_OX_points()
+            lcfs = cast("Equilibrium", sub_opt_prob.eq).get_LCFS()
             debug[entry].append([lcfs, value])
 
     def sub_opt_objective(
-        self,
-        vector: npt.NDArray[np.float64],
-        *,
-        verbose: bool = False,
+        self, vector: npt.NDArray[np.float64], *, verbose: bool = False
     ) -> float:
         """Run the sub-optimisations
 
@@ -286,6 +304,7 @@ class PulsedNestedPositionCOP(CoilsetOptimisationProblem):
         :
             The largest figure of merit.
         """
+        _check_positions_finite(vector)
         pos_map = self.position_mapper.to_xz_dict(vector)
 
         if self.debug[0]:
@@ -332,10 +351,7 @@ class PulsedNestedPositionCOP(CoilsetOptimisationProblem):
         :
             Results of the sub-optimisations.
         """
-        return self.sub_opt_objective(
-            vector,
-            verbose=verbose,
-        )
+        return self.sub_opt_objective(vector, verbose=verbose)
 
     def _get_initial_vector(self) -> npt.NDArray[np.float64]:
         """
@@ -356,6 +372,7 @@ class PulsedNestedPositionCOP(CoilsetOptimisationProblem):
         verbose: bool = False,
         keep_history: bool = False,
         check_constraints: bool = False,
+        **_kwargs,
     ) -> CoilsetOptimiserResult:
         """
         Run the PulsedNestedPositionCOP
@@ -401,6 +418,6 @@ class PulsedNestedPositionCOP(CoilsetOptimisationProblem):
         # Clean up state of Equilibrium objects
         for sub_opt in self.sub_opt_problems:
             sub_opt.eq._remap_greens()
-            sub_opt.eq._clear_OX_points()
+            cast("Equilibrium", sub_opt.eq)._clear_OX_points()
 
         return CoilsetOptimiserResult.from_opt_result(self.coilset, opt_result)

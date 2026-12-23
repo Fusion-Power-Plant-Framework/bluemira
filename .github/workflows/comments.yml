@@ -23,7 +23,7 @@ jobs:
           sparse-checkout: .github
           path: temp
       - name: "Get information about the current run"
-        uses: Fusion-Power-Plant-Framework/fppf-actions/get-workflow-origin@f94a8de5f658cf65c79e1f143a7a31fb94a05793
+        uses: Fusion-Power-Plant-Framework/fppf-actions/get-workflow-origin@101ea10a4c6920f6f995a93a2d3685f04b6f99a7
         id: workflow-run-info
       - name: Checkout
         if: env.RESULT == 'success' && steps.workflow-run-info.outputs.pullRequestNumber != ''

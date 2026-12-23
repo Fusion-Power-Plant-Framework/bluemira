@@ -12,25 +12,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, overload
 
 import numpy as np
 from numpy import typing as npt
 
 from bluemira.geometry.constants import EPS_FREECAD
+from bluemira.geometry.coordinates import Coordinates
 from bluemira.geometry.error import GeometryError
 from bluemira.geometry.tools import make_circle_arc_3P, make_polygon
 from bluemira.geometry.wire import BluemiraWire
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
 
 
 class StraightLineInfo(NamedTuple):
     """Key information about a straight line"""
 
-    start_point: Iterable[float]  # 3D coordinates
-    end_point: Iterable[float]  # 3D coordinates
+    start_point: Coordinates
+    end_point: Coordinates
 
     def reverse(self) -> StraightLineInfo:
         """Flip the wire's direction"""  # noqa: DOC201
@@ -40,9 +41,9 @@ class StraightLineInfo(NamedTuple):
 class CircleInfo(NamedTuple):
     """Arc of a Circle, LESS THAN 180°"""
 
-    start_point: Iterable[float]  # 3D coordinates
-    end_point: Iterable[float]  # 3D coordinates
-    center: Iterable[float]  # 3D coordinates
+    start_point: Coordinates
+    end_point: Coordinates
+    center: Sequence[float]  # 3D coordinates
     radius: float  # scalar
 
     def reverse(self) -> CircleInfo:
@@ -65,18 +66,16 @@ class WireInfo:
     # 3662
 
     key_points: StraightLineInfo | CircleInfo  # 2 points of xyz/ CircleInfo
-    tangents: Sequence[Iterable[float]]  # 2 normalised directional vectors xyz
+    tangents: Sequence[npt.NDArray]  # 2 normalised directional vectors xyz
     wire: BluemiraWire | None = None
 
     def reverse(self) -> WireInfo:
         """Flip the wire's direction"""  # noqa: DOC201
-        return type(self)(
-            self.key_points.reverse(), [-t for t in self.tangents[::-1]], None
-        )
+        return type(self)(self.key_points.reverse(), self.tangents[::-1], None)
 
     @classmethod
     def from_2P(  # noqa: N802
-        cls, start_point: npt.NDArray[np.float64], end_point: npt.NDArray[np.float64]
+        cls, start_point: npt.NDArray | Coordinates, end_point: npt.NDArray | Coordinates
     ) -> WireInfo:
         """
         Create the WireInfo for a straight line (i.e. one where the key_points is of
@@ -87,12 +86,13 @@ class WireInfo:
         :
             A WireInfo representing the straight-line.
         """
-        direction = np.array(end_point) - np.array(start_point)
-        normed_dir = np.array(direction) / np.linalg.norm(direction)
-        return cls(
-            StraightLineInfo(np.array(start_point), np.array(end_point)),
-            [normed_dir, normed_dir],
-        )
+        if isinstance(start_point, np.ndarray):
+            start_point = Coordinates(start_point)
+        if isinstance(end_point, np.ndarray):
+            end_point = Coordinates(end_point)
+        direction = end_point.xyz - start_point.xyz
+        normed_dir = direction / np.linalg.norm(direction)
+        return cls(StraightLineInfo(start_point, end_point), [normed_dir, normed_dir])
 
 
 class WireInfoList:
@@ -111,7 +111,15 @@ class WireInfoList:
         """Number of wire infos"""  # noqa: DOC201
         return len(self.info_list)
 
-    def __getitem__(self, index_or_slice) -> list[WireInfo] | WireInfo:
+    def __iter__(self) -> Iterator[WireInfo]:
+        """Iterate over wire infos."""  # noqa: DOC201
+        return iter(self.info_list)
+
+    @overload
+    def __getitem__(self, index_or_slice: int) -> WireInfo: ...
+    @overload
+    def __getitem__(self, index_or_slice: slice) -> list[WireInfo]: ...
+    def __getitem__(self, index_or_slice: int | slice) -> list[WireInfo] | WireInfo:
         """Get a WireInfo"""  # noqa: DOC201
         return self.info_list[index_or_slice]
 
@@ -142,39 +150,37 @@ class WireInfoList:
         """
         # assume continuity, which is already enforced during initialisation, so we
         # should be fine.
-        return np.array(
+        return np.concatenate(
             [
                 self.info_list[0].key_points[0],
                 *(seg.key_points[1] for seg in self.info_list),
             ],
-            dtype=float,
-        )
+            axis=1,
+        ).T
 
     @property
-    def start_point(self):
-        """The start_point for the entire series of wires"""
+    def start_point(self) -> Coordinates:
+        """The start_point for the entire series    of wires"""
         return self.info_list[0].key_points[0]
 
     @start_point.setter
-    def start_point(self, new_start_point: npt.NDArray[np.float64]):
+    def start_point(self, new_start_point: Coordinates):
         """
         Set the start_point to somewhere new. Note this doesn't change the tangents.
         """
         old_kp = self.info_list[0].key_points
-        self.info_list[0].key_points = type(old_kp)(new_start_point, *old_kp[1:])
+        self.info_list[0].key_points = old_kp._replace(start_point=new_start_point)
 
     @property
-    def end_point(self):
+    def end_point(self) -> Coordinates:
         """The end_point for the entire series of wires"""
         return self.info_list[-1].key_points[1]
 
     @end_point.setter
-    def end_point(self, new_end_point):
+    def end_point(self, new_end_point: Coordinates):
         """Set the end_point to somewhere new. Note this doesn't change the tangents."""
         old_kp = self.info_list[-1].key_points
-        self.info_list[0].key_points = type(old_kp)(
-            old_kp[0], new_end_point, *old_kp[2:]
-        )
+        self.info_list[-1].key_points = old_kp._replace(end_point=new_end_point)
 
     def reverse(self) -> WireInfoList:
         """Flip this list of wires"""  # noqa: DOC201
@@ -191,7 +197,7 @@ class WireInfoList:
         """
         wire_list = []
         for info in self:
-            start_end = np.array(info.key_points[:2])
+            start_end = np.squeeze(info.key_points[:2])  # type: ignore[ty:no-matching-overload]
             if info.wire:
                 # quick way to get the wire back without doing any computation is by
                 # directly copying.

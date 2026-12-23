@@ -25,10 +25,11 @@ from bluemira.base.constants import C_LIGHT, D_MOLAR_MASS, E_CHARGE, raw_uc
 from bluemira.base.look_and_feel import bluemira_error, bluemira_warn
 from bluemira.codes.utilities import get_code_interface
 from bluemira.equilibria.flux_surfaces import calculate_connection_length_flt
-from bluemira.geometry.coordinates import Coordinates, in_polygon
+from bluemira.geometry.coordinates import Coordinates, check_ccw, in_polygon
+from bluemira.radiation_transport.flux_surfaces_maker import _process_first_wall
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     import numpy.typing as npt
 
@@ -39,9 +40,9 @@ try:  # noqa: PLW0717
     from cherab.tools.emitters import RadiationFunction
     from raysect.core import Point3D, Vector3D, rotate_basis, translate
     from raysect.optical import World
-    from raysect.optical.material import VolumeTransform
+    from raysect.optical.material import VolumeTransform  # type: ignore[ty:import-not-found]
     from raysect.optical.observer import PowerPipeline0D
-    from raysect.optical.observer.nonimaging.pixel import Pixel
+    from raysect.optical.observer.nonimaging.pixel import Pixel  # type: ignore[ty:import-not-found]
     from raysect.primitive import Cylinder
 except ImportError:
     bluemira_error("Cherab not installed")
@@ -112,7 +113,7 @@ def upstream_temperature(
     k_0:
         Material's conductivity
     firstwall_geom:
-        First wall geometry
+        First wall geometry - coords should be CCW
     connection_length:
         connection length from the midplane to the target
 
@@ -277,7 +278,7 @@ def specific_point_temperature(
     k_0:
         Material's conductivity
     firstwall_geom:
-        first wall geometry
+        first wall geometry - coords should be CCW
     connection_length:
         connection length from the midplane to the target
     lfs:
@@ -312,7 +313,7 @@ def specific_point_temperature(
 
     # Distance between the chosen point and the the target
     l_p = calculate_connection_length_flt(
-        eq, x_p + (d * f_exp), z_p, forward=forward, first_wall=firstwall_geom
+        eq, float(x_p + (d * f_exp)), z_p, forward=forward, first_wall=firstwall_geom
     )
     # connection length from the midplane to the target
     l_tot = (
@@ -336,7 +337,7 @@ def electron_density_and_temperature_sol_decay(
     n_sep: float,
     lambda_q_near: float,
     lambda_q_far: float,
-    dx_mp: float,
+    dx_mp: float | np.ndarray,
     f_exp: float = 1,
     t_factor_det: float | None = None,
     n_factor_det: float | None = None,
@@ -375,6 +376,11 @@ def electron_density_and_temperature_sol_decay(
     ne_sol:
         radial decayed densities through the SoL. unit [1/m^3]
 
+    Raises
+    ------
+    ValueError
+        If t_factor or n_factor is None
+
     Notes
     -----
         Temperature and density radially decay different than power.
@@ -389,7 +395,7 @@ def electron_density_and_temperature_sol_decay(
         [2] Loarte, A., et al. (2007). "Chapter 4: Power and particle control."
             Nuclear Fusion, 47(6), S203.
     """
-    if dx_mp.any() > (10 * max(lambda_q_near, lambda_q_far)):
+    if np.any(np.asarray(dx_mp) > (10 * max(lambda_q_near, lambda_q_far))):
         # warn if dx_mp >> lambda_q
         bluemira_warn(
             "dx_mp is much larger than lambda_q. This may"
@@ -404,6 +410,8 @@ def electron_density_and_temperature_sol_decay(
     else:
         t_factor = t_factor_det
         n_factor = n_factor_det
+    if t_factor is None or n_factor is None:
+        raise ValueError("t_factor and n_factor must not be None.")
 
     # radial distance of flux tubes from the separatrix
     dr = dx_mp * f_exp
@@ -423,7 +431,7 @@ def electron_density_and_temperature_sol_decay(
 
 
 def gaussian_decay(
-    max_value: float, min_value: float, no_points: float, *, decay: bool = True
+    max_value: float, min_value: float, no_points: int, *, decay: bool = True
 ) -> np.ndarray:
     """
     Generic gaussian decay to be applied between two extreme values and for a
@@ -443,10 +451,10 @@ def gaussian_decay(
     dec_param:
         decayed parameter
     """
-    no_points = max(no_points, 1)
+    no_points = int(max(no_points, 1))
 
     # setting values on the horizontal axis
-    x = np.linspace(no_points, 0, no_points)
+    x = np.linspace(no_points, 0.0, no_points)
 
     # centring the gaussian on its highest value
     mu = max(x)
@@ -469,7 +477,7 @@ def gaussian_decay(
 
 
 def exponential_decay(
-    max_value: float, min_value: float, no_points: float, *, decay: bool = False
+    max_value: float, min_value: float, no_points: int, *, decay: bool = False
 ) -> np.ndarray:
     """
     Generic exponential decay to be applied between two extreme values and for a
@@ -549,6 +557,11 @@ def ion_front_distance(
     -------
     z_front:
         z coordinate of the ionization front
+
+    Raises
+    ------
+    ValueError
+        If rec_ext is None and required parameters are missing
     """
     # Speed of light to convert kg to eV/c^2
     # deuterium ion mass
@@ -562,6 +575,16 @@ def ion_front_distance(
     # From total length to poloidal length
     pitch_angle = b_tot / b_pol
     if rec_ext is None:
+        if (
+            t_tar is None
+            or avg_ion_rate is None
+            or avg_momentum_rate is None
+            or n_r is None
+        ):
+            raise ValueError(
+                "When rec_ext is None, t_tar, avg_ion_rate, avg_momentum_rate, "
+                "and n_r must be provided."
+            )
         den_lambda = 3 * np.pi * m_i * avg_ion_rate * avg_momentum_rate
         z_ext = np.sqrt((8 * t_tar) / den_lambda) ** (1 / n_r)
     else:
@@ -836,8 +859,8 @@ def linear_interpolator(
 
 
 def interpolated_field_values(
-    x: np.ndarray,
-    z: np.ndarray,
+    x: float | np.ndarray,
+    z: float | np.ndarray,
     linear_interpolator: Callable[[np.ndarray, np.ndarray], np.ndarray],
 ) -> np.ndarray:
     """
@@ -863,7 +886,7 @@ def interpolated_field_values(
 
 def grid_interpolator(
     x: np.ndarray, z: np.ndarray, field_grid: np.ndarray
-) -> Callable[[np.ndarray], np.ndarray]:
+) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
     """
     Interpolated field function obtained for a given grid.
     Needed: length(xx) = m, length(zz) = n, field_grid.shape = n x m.
@@ -895,7 +918,7 @@ def grid_interpolator(
 
 
 def pfr_filter(
-    separatrix: Iterable[Coordinates] | Coordinates, x_point_z: float
+    separatrix: Iterable[Coordinates] | Coordinates, x_point_z: float, atol: float = 0.01
 ) -> tuple[np.ndarray, ...]:
     """
     To filter out from the radiation interpolation domain the private flux regions
@@ -906,6 +929,8 @@ def pfr_filter(
         Object containing x and z coordinates of each separatrix half
     x_point_z:
         z coordinates of the x-point [m]
+    atol:
+        Tolerance used in relation to x_point_z and closing PFR region
 
     Returns
     -------
@@ -920,8 +945,9 @@ def pfr_filter(
     if isinstance(separatrix, Coordinates):
         separatrix = [separatrix]
     # Selecting points between null and targets (avoiding the x-point singularity)
+
     z_ind = [
-        np.nonzero((halves.z * fact) < (x_point_z * fact - 0.01))
+        np.nonzero((halves.z * fact) < (x_point_z * fact - atol))
         for halves in separatrix
     ]
     domains_x = [
@@ -931,8 +957,18 @@ def pfr_filter(
         halves.z[list_ind] for list_ind, halves in zip(z_ind, separatrix, strict=False)
     ]
 
+    # Closing the domain
     if len(domains_x) != 1:
-        # Closing the domain
+        # Direction should be away from x-point on LFS (0), towards x-point on HFS (1)
+        expected_dir = [
+            domains_z[0][0] * fact - domains_z[0][-1] * fact > 0,
+            domains_z[1][0] * fact - domains_z[1][-1] * fact < 0,
+        ]
+        for i, drtn in enumerate(expected_dir):
+            # Reverse if not expeted direction
+            if not drtn:
+                domains_x[i] = domains_x[i][::-1]
+                domains_z[i] = domains_z[i][::-1]
         domains_x[1] = np.append(domains_x[1], domains_x[0][0])
         domains_z[1] = np.append(domains_z[1], domains_z[0][0])
 
@@ -941,7 +977,7 @@ def pfr_filter(
 
 def filtering_in_or_out(
     domain_x: list[float], domain_z: list[float], *, include_points: bool = True
-) -> Callable[[Iterable[float]], bool]:
+) -> Callable[[Sequence[float]], bool]:
     """
     To exclude from the calculation a specific region which is
     either contained or not contained within a given domain
@@ -971,7 +1007,7 @@ def filtering_in_or_out(
 
 def get_impurity_data(
     impurities_list: Iterable[str] = ("H", "He"), confinement_time_ms: float = 0.1
-) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+) -> dict[str, dict[str, np.ndarray]]:
     """
     Function getting the PROCESS impurity data
 
@@ -1281,7 +1317,7 @@ def make_wall_detectors(
     return wall_detectors
 
 
-def plot_radiation_loads(
+def _plot_radiation_loads(
     radiation_function, wall_detectors, wall_loads, plot_title, fw_shape
 ):
     """
@@ -1412,7 +1448,7 @@ class FirstWallRadiationSolver:
     def __init__(self, source_func: Callable, firstwall_shape: Coordinates):
         self.rad_source = source_func
         self.rad_3d = AxisymmetricMapper(self.rad_source)
-        self.fw_shape = firstwall_shape
+        self.fw_shape = _process_first_wall(firstwall_shape)
         self.wall_detectors = None
         self.wall_loads = None
 
@@ -1470,8 +1506,14 @@ class FirstWallRadiationSolver:
             parent=world,
             material=emitter,
         )
+
+        # Make sure that, no matter what the input, the FW detectors are always CCW.
+        if check_ccw(self.fw_shape.x, self.fw_shape.z):
+            x_wd, z_wd = self.fw_shape.x, self.fw_shape.z
+        else:
+            x_wd, z_wd = self.fw_shape.x[::-1], self.fw_shape.z[::-1]
         self.wall_detectors = make_wall_detectors(
-            self.fw_shape.x, self.fw_shape.z, max_wall_len, x_width, plot=verbose
+            x_wd, z_wd, max_wall_len, x_width, plot=verbose
         )
         self.wall_loads = detect_radiation(
             self.wall_detectors, n_samples, world, verbose=verbose
@@ -1484,7 +1526,7 @@ class FirstWallRadiationSolver:
 
     def plot(self):
         """Plot the radiation on the wall [MW/m^2]."""
-        plot_radiation_loads(
+        _plot_radiation_loads(
             self.rad_3d,
             self.wall_detectors,
             self.wall_loads,

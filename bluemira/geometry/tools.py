@@ -10,7 +10,7 @@ Useful functions for bluemira geometries.
 
 from __future__ import annotations
 
-import datetime
+import datetime as dt
 import enum
 import functools
 import inspect
@@ -19,7 +19,7 @@ import operator
 from collections.abc import Callable, Iterable, Sequence
 from enum import Enum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
 
 import numba as nb
 import numpy as np
@@ -47,9 +47,14 @@ if TYPE_CHECKING:
     from bluemira.geometry.base import BluemiraGeoT
     from bluemira.geometry.plane import BluemiraPlane
 
+CurveType = cadapi.CurveType
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
 
 @cadapi.catch_caderr(GeometryError)
-def convert(apiobj: cadapi.apiShape, label: str = "") -> BluemiraGeoT:
+def convert(apiobj: cadapi.apiShape, label: str = "") -> BluemiraGeo:
     """Convert a FreeCAD shape into the corresponding BluemiraGeo object.
 
     Returns
@@ -87,7 +92,7 @@ class HullPlane(Enum):
     YZ = auto()
 
     @classmethod
-    def _missing_(cls, value: str):
+    def _missing_(cls, value: object | str) -> HullPlane:
         if not isinstance(value, str):
             raise TypeError(f"Invalid hull plane: {value}. Expected str.")
         try:
@@ -103,7 +108,7 @@ class BluemiraGeoEncoder(json.JSONEncoder):
     JSON Encoder for BluemiraGeo.
     """
 
-    def default(self, obj: BluemiraGeoT | np.ndarray | Any):
+    def default(self, o: BluemiraGeoT | np.ndarray | Any) -> Any:
         """
         Override the JSONEncoder default object handling behaviour for BluemiraGeo.
 
@@ -112,11 +117,11 @@ class BluemiraGeoEncoder(json.JSONEncoder):
         :
             List from bluemira shape or numpy array.
         """
-        if isinstance(obj, BluemiraGeo):
-            return serialise_shape(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return super().default(obj)
+        if isinstance(o, BluemiraGeo):
+            return serialise_shape(o)
+        if isinstance(o, np.ndarray):
+            return o.tolist()
+        return super().default(o)
 
 
 def _reconstruct_function_call(signature, *args, **kwargs) -> dict:
@@ -163,7 +168,7 @@ def _make_debug_file(name: str) -> Path:
         path = Path.cwd() / "naughty_geometry"
         Path.mkdir(path, exist_ok=True)
 
-    now = datetime.datetime.now()
+    now = dt.datetime.now()
     timestamp = now.strftime("%m-%d-%Y-%H-%M")
     fmt_string = "{}-{}{}.json"
     ts_name = fmt_string.format(name, timestamp, "")
@@ -223,7 +228,10 @@ def log_geometry_on_failure(func):
     return wrapper
 
 
-def fallback_to(fallback_func, exception):
+def fallback_to(
+    fallback_func: Callable[_P, _R],
+    exception: type[Exception] | tuple[type[Exception], ...],
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """
     Decorator for a fallback to an alternative geometry operation.
 
@@ -233,16 +241,18 @@ def fallback_to(fallback_func, exception):
         Decorator for fallback function.
     """
 
-    def decorator(func):
-        def wrapper(*args, **kwargs):
+    def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             try:
                 return func(*args, **kwargs)
             except exception:
                 if not kwargs.get("allow_fallback", True):
                     raise
-                bluemira_warn(
-                    f"{func.__name__} failed, falling back to {fallback_func.__name__}."
+                func_name = getattr(func, "__name__", type(func).__name__)
+                fallback_name = getattr(
+                    fallback_func, "__name__", type(fallback_func).__name__
                 )
+                bluemira_warn(f"{func_name} failed, falling back to {fallback_name}.")
                 return fallback_func(*args, **kwargs)
 
         return wrapper
@@ -276,19 +286,23 @@ def _make_vertex(point: npt.ArrayLike | Coordinates) -> cadapi.apiVertex:
             raise GeometryError(
                 "Can only cast the 3D coordinates of a single pointinto a cadapi vertex!"
             )
-        point = point.points[0]
-    if len(point) != 3:  # noqa: PLR2004
+        pt = point.points[0]
+    else:
+        pt = np.asarray(point, dtype=float)
+    if len(pt) != 3:  # noqa: PLR2004
         raise GeometryError("Points must be of dimension 3.")
 
-    return cadapi.make_vertex(*point)
+    return cadapi.make_vertex(*pt)
 
 
 class GeometryCreationIn(Protocol):
     """Typing for closed_wire_wrapper input"""
 
+    __name__: str
+
     def __call__(
         self, points: Coordinates, label: str = "", *, closed: bool = False
-    ) -> BluemiraWire:
+    ) -> cadapi.apiWire:
         """Typing for coordinates wrapping"""
         ...
 
@@ -354,7 +368,7 @@ def make_polygon(
     label: str = "",  # noqa: ARG001
     *,
     closed: bool = False,  # noqa: ARG001
-) -> BluemiraWire:
+) -> cadapi.apiWire:
     """
     Make a polygon from a set of points.
 
@@ -387,7 +401,7 @@ def make_bezier(
     label: str = "",  # noqa: ARG001
     *,
     closed: bool = False,  # noqa: ARG001
-) -> BluemiraWire:
+) -> cadapi.apiWire:
     """Make a bspline from a set of points.
 
     Parameters
@@ -485,12 +499,12 @@ def make_bspline(
     """
     return BluemiraWire(
         cadapi.make_bspline(
-            poles,
-            mults,
-            knots,
+            np.asarray(poles),
+            np.asarray(mults),
+            np.asarray(knots),
             periodic=periodic,
             degree=degree,
-            weights=weights,
+            weights=np.asarray(weights),
             check_rational=check_rational,
         ),
         label=label,
@@ -727,7 +741,11 @@ def make_circle(
     Bluemira wire that contains the arc or circle
     """
     output = cadapi.make_circle(
-        radius, tuple(center), start_angle, end_angle, tuple(axis)
+        radius,
+        tuple(np.asarray(center)),
+        start_angle,
+        end_angle,
+        tuple(np.asarray(axis)),
     )
     return BluemiraWire(output, label=label)
 
@@ -807,11 +825,11 @@ def make_ellipse(
     Bluemira wire that contains the arc or ellipse
     """
     output = cadapi.make_ellipse(
-        tuple(center),
+        tuple(np.asarray(center)),
         major_radius,
         minor_radius,
-        tuple(major_axis),
-        tuple(minor_axis),
+        tuple(np.asarray(major_axis)),
+        tuple(np.asarray(minor_axis)),
         start_angle,
         end_angle,
     )
@@ -865,7 +883,7 @@ def _offset_wire_discretised(
         If the wire is not closed. This function cannot handle the offet of an open
         wire.
     """
-    from bluemira.geometry._pyclipper_offset import offset_clipper  # noqa: PLC0415
+    from bluemira.geometry._pyclipr_offset import offset_clipper  # noqa: PLC0415
 
     if not wire.is_closed() and not open_wire:
         wire = wire.deepcopy()
@@ -1098,19 +1116,19 @@ def partial_diff_of_volume(
     x_component = qz * qx - rz * qx + 2 * qz * rx - 2 * sz * rx + rz * sx - sz * sx
     z_component = (qx + rx + sx) * (sx - qx)
     xz_derivatives = np.array([x_component, z_component]).T
-    return np.pi / 3 * np.dot(normalised_direction_vector, xz_derivatives)
+    return np.pi / 3 * np.dot(np.asarray(normalised_direction_vector), xz_derivatives)
 
 
 # # =============================================================================
 # # Shape operation
 # # =============================================================================
 def revolve_shape(
-    shape: BluemiraGeoT,
+    shape: BluemiraGeo,
     base: npt.ArrayLike = (0.0, 0.0, 0.0),
     direction: npt.ArrayLike = (0.0, 0.0, 1.0),
     degree: float = 180,
     label: str = "",
-) -> BluemiraGeoT:
+) -> BluemiraGeo:
     """
     Apply the revolve (base, dir, degree) to this shape
 
@@ -1135,8 +1153,8 @@ def revolve_shape(
     CADError
         Cannot revolve shape
     """
-    base = tuple(base)
-    direction = tuple(direction)
+    base = tuple(np.asarray(base))
+    direction = tuple(np.asarray(direction))
 
     if degree > 360:  # noqa: PLR2004
         bluemira_warn("Cannot revolve a shape by more than 360 degrees.")
@@ -1153,19 +1171,21 @@ def revolve_shape(
             )
 
             if isinstance(shape, BluemiraWire):
-                if shape.is_closed():
-                    shape = BluemiraFace(shape)
+                cad_shape = (
+                    BluemiraFace(shape).shape if shape.is_closed() else shape.shape
+                )
                 flag_shell = True
             else:
+                cad_shape = shape.shape
                 flag_shell = False
 
-            shape_1 = cadapi.revolve_shape(shape.shape, base, direction, degree=180)
+            shape_1 = cadapi.revolve_shape(cad_shape, base, direction, degree=180)
             shape_2 = shape_1.copy()
             shape_2 = cadapi.rotate_shape(shape_2, base, direction, degree=-180)
             result = cadapi.boolean_fuse([shape_1, shape_2], remove_splitter=False)
 
             if flag_shell:
-                result = result.Shells[0]
+                result = cadapi.shells(result)[0]
 
             return convert(result, label)
         raise
@@ -1193,7 +1213,7 @@ def extrude_shape(
     if not label:
         label = shape.label
 
-    return convert(cadapi.extrude_shape(shape.shape, tuple(vec)), label)
+    return convert(cadapi.extrude_shape(shape.shape, tuple(np.asarray(vec))), label)
 
 
 class SweepShapeTransition(enum.IntEnum):
@@ -1368,8 +1388,9 @@ def chamfer_wire_2D(wire: BluemiraWire, radius: float) -> BluemiraWire:
 
 
 def distance_to(
-    geo1: npt.ArrayLike | BluemiraGeo, geo2: npt.ArrayLike | BluemiraGeo
-) -> tuple[float, list[tuple[float, float, float]]]:
+    geo1: npt.ArrayLike | BluemiraGeo | Coordinates,
+    geo2: npt.ArrayLike | BluemiraGeo | Coordinates,
+) -> tuple[float, list[tuple[np.ndarray, np.ndarray]]]:
     """
     Calculate the distance between two BluemiraGeos.
 
@@ -1389,8 +1410,9 @@ def distance_to(
         distance between those points is the minimum distance given by dist.
     """
     # Check geometry for vertices
-    shape1 = _make_vertex(geo1) if isinstance(geo1, Iterable) else geo1.shape
-    shape2 = _make_vertex(geo2) if isinstance(geo2, Iterable) else geo2.shape
+    shape1 = geo1.shape if isinstance(geo1, BluemiraGeo) else _make_vertex(geo1)
+    shape2 = geo2.shape if isinstance(geo2, BluemiraGeo) else _make_vertex(geo2)
+
     return cadapi.dist_to_shape(shape1, shape2)
 
 
@@ -1421,12 +1443,12 @@ def split_wire(
     GeometryError:
         If the vertex is further away to the wire than the specified tolerance
     """
-    wire_1, wire_2 = cadapi.split_wire(wire.shape, tuple(vertex), tolerance=tolerance)
-    if wire_1:
-        wire_1 = BluemiraWire(wire_1)
-    if wire_2:
-        wire_2 = BluemiraWire(wire_2)
-    return wire_1, wire_2
+    wire_1, wire_2 = cadapi.split_wire(
+        wire.shape, tuple(np.asarray(vertex)), tolerance=tolerance
+    )
+    bw1 = BluemiraWire(wire_1) if wire_1 else None
+    bw2 = BluemiraWire(wire_2) if wire_2 else None
+    return bw1, bw2
 
 
 def cut_wire_at_z_value(
@@ -1474,11 +1496,12 @@ def cut_wire_at_z_value(
     ])
     cut_zone = make_polygon(cut_box_points, label="_shape_cut_exclusion", closed=True)
     pieces = boolean_cut(wire, [cut_zone])
+    pieces_list = pieces if isinstance(pieces, list) else [pieces]
 
     cut_wire = (
-        pieces[np.argmax([p.center_of_mass[2] for p in pieces])]
+        pieces_list[np.argmax([p.center_of_mass[2] for p in pieces_list])]
         if location is CutLocation.LOWER
-        else pieces[np.argmin([p.center_of_mass[2] for p in pieces])]
+        else pieces_list[np.argmin([p.center_of_mass[2] for p in pieces_list])]
     )
 
     func = operator.lt if location is CutLocation.LOWER else operator.gt
@@ -1500,9 +1523,15 @@ class CutLocation(Enum):
     """remove lower part of shape after cut"""
 
 
+@overload
+def slice_shape(shape: BluemiraWire, plane: BluemiraPlane) -> np.ndarray | None: ...
+@overload
 def slice_shape(
     shape: BluemiraGeo, plane: BluemiraPlane
-) -> list[np.ndarray] | list[BluemiraWire] | None:
+) -> list[BluemiraWire] | None: ...
+def slice_shape(
+    shape: BluemiraGeo, plane: BluemiraPlane
+) -> np.ndarray | list[BluemiraWire] | None:
     """
     Calculate the plane intersection points with an object
 
@@ -1540,8 +1569,8 @@ def slice_shape(
 
 
 def get_wire_plane_intersect(
-    convex_bm_wire: BluemiraWire, plane: BluemiraPlane, cut_direction: npt.NDArray[float]
-) -> npt.NDArray[float]:
+    convex_bm_wire: BluemiraWire, plane: BluemiraPlane, cut_direction: npt.NDArray
+) -> npt.NDArray:
     """
     Cut a wire using a plane.
 
@@ -1558,15 +1587,26 @@ def get_wire_plane_intersect(
     -------
     intersection point:
         np.ndarray with shape==(3,)
+
+    Raises
+    ------
+    GeometryError
+        If no intersection is found between wire and plane
     """
     intersection_points = slice_shape(convex_bm_wire, plane)
+    if (
+        intersection_points is None
+        or not isinstance(intersection_points, np.ndarray)
+        or len(intersection_points) == 0
+    ):
+        raise GeometryError("No intersection found between wire and plane.")
     if len(intersection_points) > 1:
         if len(intersection_points) > 2:  # noqa: PLR2004
             bluemira_warn(
                 "convex_bm_wire expected to be a convex hull, but isn't.\n"
                 "Proceeding by choosing the final intersection point..."
             )
-        final_intersection = np.argmax(np.dot(intersection_points, cut_direction))
+        final_intersection = int(np.argmax(np.dot(intersection_points, cut_direction)))
         return intersection_points[final_intersection]
     return intersection_points[0]
 
@@ -1603,7 +1643,9 @@ def circular_pattern(
     shapes = [shape]
     for i in range(1, n_shapes):
         new_shape = shape.deepcopy()
-        new_shape.rotate(tuple(origin), tuple(direction), i * angle)
+        new_shape.rotate(
+            tuple(np.asarray(origin)), tuple(np.asarray(direction)), i * angle
+        )
         shapes.append(new_shape)
     return shapes
 
@@ -1635,7 +1677,10 @@ def mirror_shape(
     if np.linalg.norm(direction) <= 3 * EPS:
         raise GeometryError("Direction vector cannot have a zero norm.")
     return convert(
-        cadapi.mirror_shape(shape.shape, tuple(base), tuple(direction)), label=label
+        cadapi.mirror_shape(
+            shape.shape, tuple(np.asarray(base)), tuple(np.asarray(direction))
+        ),
+        label=label,
     )
 
 
@@ -1659,7 +1704,7 @@ def is_convex(points: npt.NDArray):
     """
     if np.shape(points)[1] == 3:  # noqa: PLR2004
         points = np.array(points)[:, ::2]  # squash 3D points down to 2D
-    return len(np.unique(points, axis=0)) == ConvexHull(points).nsimplex
+    return len(np.unique(points, axis=0)) == ConvexHull(np.squeeze(points)).nsimplex
 
 
 # # =============================================================================
@@ -1721,7 +1766,7 @@ def save_cad(
     cadapi.save_cad(
         [s.shape for s in shapes],
         Path(filename).as_posix(),
-        cad_format=cad_format,
+        cad_format=cad_format,  # type: ignore[ty:invalid-argument-type]
         labels=names,
         colours=colours,
         **kwargs,
@@ -1743,7 +1788,7 @@ def import_cad(
     """
     objs = [
         convert(s[0], label=s[1])
-        for s in cadapi.import_cad(filename, cad_format, unit_scale, **kwargs)
+        for s in cadapi.import_cad(filename, cad_format, unit_scale, **kwargs)  # type: ignore[ty:invalid-argument-type]
     ]
 
     if len(objs) == 1:
@@ -2242,14 +2287,7 @@ def point_on_plane(
     -------
     Whether or not the point is on the plane
     """
-    return (
-        abs(
-            cadapi.apiVector(point).distanceToPlane(
-                plane.shape.Position, plane.shape.Axis
-            )
-        )
-        < tolerance
-    )
+    return abs(float(np.dot(np.asarray(point) - plane.base, plane.axis))) < tolerance
 
 
 # # =============================================================================
@@ -2282,7 +2320,7 @@ def serialise_shape(shape: BluemiraGeoT):
     raise NotImplementedError(f"Serialisation non implemented for {type_}")
 
 
-def deserialise_shape(buffer: dict) -> BluemiraGeoT | None:
+def deserialise_shape(buffer: dict) -> BluemiraGeo | None:
     """
     Deserialise a BluemiraGeo object obtained from serialise_shape.
 
@@ -2307,7 +2345,7 @@ def deserialise_shape(buffer: dict) -> BluemiraGeoT | None:
             mesh_options.physical_group = shape_dict["physical_group"]
         return mesh_options
 
-    def _extract_shape(shape_dict: dict, shape_type: type[BluemiraGeoT]) -> BluemiraGeoT:
+    def _extract_shape(shape_dict: dict, shape_type: type[BluemiraGeo]) -> BluemiraGeo:
         label = shape_dict["label"]
         boundary = shape_dict["boundary"]
 
@@ -2322,7 +2360,6 @@ def deserialise_shape(buffer: dict) -> BluemiraGeoT | None:
                     temp_list.append(shape)
             else:
                 temp_list.append(deserialise_shape(item))
-
         mesh_options = _extract_mesh_options(shape_dict)
 
         shape = shape_type(label=label, boundary=temp_list)
@@ -2333,7 +2370,7 @@ def deserialise_shape(buffer: dict) -> BluemiraGeoT | None:
     for type_, v in buffer.items():
         for supported_type in supported_types:
             if type_ == supported_type.__name__:
-                return _extract_shape(v, BluemiraWire)
+                return _extract_shape(v, supported_type)
 
         raise NotImplementedError(f"Deserialisation non implemented for {type_}")
     return None
@@ -2410,3 +2447,170 @@ def find_clockwise_angle_2d(base: np.ndarray, vector: np.ndarray) -> np.ndarray:
     angle = np.array(np.arctan2(det, dot))
     angle[angle < 0] += 2 * np.pi
     return np.degrees(angle)
+
+
+# ======================================================================================
+# Approximately fix the overlap of two overlapping geos
+# ======================================================================================
+def repair_overlapping_geos(
+    geo_1: BluemiraSolid | BluemiraFace, geos_2: list[BluemiraSolid | BluemiraFace]
+) -> BluemiraSolid | BluemiraFace:
+    """
+    Fix the overlap of geo_1 with a list of geometries in geos_2 by first
+    fusing geo_1 with all geometries in geos_2 and then subtracting the
+    union of geos_2 from the fused geometry.
+
+    Parameters
+    ----------
+    geo_1:
+        Geometry to be repaired.
+    geos_2:
+        Geometries that remain unchanged and take priority over geo_1.
+
+    Returns
+    -------
+    :
+        Repaired geo_1.
+
+    Raises
+    ------
+    ValueError
+        If geos_2 is empty.
+    TypeError
+        If geo_1 and geos_2 are not of the same type.
+
+    GeometryError
+        If boolean cut creates multiple geometries.
+
+    Note
+    ------
+    The overlapping boundaries of BluemiraFace objects, or the corresponding
+    overlapping faces of BluemiraSolid objects, may form either a single
+    continuous overlap region or multiple spatially discontinuous overlap
+    regions. Applying the boolean cut directly in the latter case may
+    introduce unnecessary internal boundaries, resulting in fragmented
+    surfaces that meet like puzzle pieces rather than forming a smooth,
+    continuous interface.
+
+    Fusing geo_1 with geos_2 first combines these overlap regions into a
+    single topological representation before the subtraction, reducing
+    such fragmentation and preserving a smoother interface in the repaired
+    geo_1.
+    """
+    if not geos_2:
+        raise ValueError("geos_2 must contain at least one geometry")
+    if not all(type(geo_1) is type(geo_2) for geo_2 in geos_2):
+        raise TypeError("geo_1 and geo_2 must be of the same type")
+
+    fused = boolean_fuse([geo_1, *geos_2])
+    repaired = boolean_cut(fused, geos_2)
+
+    if isinstance(repaired, list) and len(repaired) > 1:
+        raise GeometryError("boolean cut created multiple geometries")
+
+    return repaired[0] if isinstance(repaired, list) else repaired
+
+
+# ======================================================================================
+# Approximately fix the gap between two geos which are supposed to be touching
+# ======================================================================================
+def repair_gaps_between_faces(
+    geos: list[BluemiraFace], tolerance: float = 1e-2
+) -> list[BluemiraFace]:
+    """
+    Repair small gaps between neighbouring BluemiraFaces which should touch.
+
+    Parameters
+    ----------
+    geos:
+        Faces whose neighbouring boundaries should coincide.
+    tolerance:
+        maximum distance between boundaries that OpenCascade is
+        allowed to treat as coincident and sew together.
+
+    Returns
+    -------
+    :
+        Faces with neighbouring boundaries sewn together.
+
+    Raises
+    ------
+    TypeError
+        If geo_1 and geos_2 are not BluemiraFace Objects.
+    """
+    if not all(isinstance(geo, BluemiraFace) for geo in geos):
+        raise TypeError("All geometries must be BluemiraFace objects")
+
+    cadapi_geos = [geo.shape for geo in geos]
+    sewed_geos = cadapi.repair_gaps_between_faces(
+        shapes=cadapi_geos, tolerance=tolerance
+    )
+    return [convert(geo) for geo in sewed_geos]
+
+
+# ======================================================================================
+# Check if two geos are touching
+# ======================================================================================
+def check_touching_geos(
+    geo_1: BluemiraSolid | BluemiraFace,
+    geo_2: BluemiraSolid | BluemiraFace,
+    atol: float = 1e-10,
+) -> bool:
+    """
+    Check if two geometries of the same type touch without overlapping.
+
+    Parameters
+    ----------
+    geo_1 : BluemiraSolid | BluemiraFace
+        The first geometry.
+    geo_2 : BluemiraSolid | BluemiraFace
+        The second geometry.
+    atol : float, default=1e-10
+        Absolute tolerance for the distance between the geometries.
+        The area and volume tolerances are derived as atol**2 and atol**3,
+        respectively.
+
+    Returns
+    -------
+    :
+        True if the geometries touch within tolerance without overlapping,
+        otherwise False.
+
+    Raises
+    ------
+    TypeError
+        If geo_1 and geo_2 are not of the same type.
+    ValueError
+        If atol is negative or non-finite.
+
+    Notes
+    -----
+    Area and volume tolerances are derived from atol as atol**2 and atol**3,
+    respectively. These may be too strict for the geometry kernel's numerical
+    precision.
+    """
+    if type(geo_1) is not type(geo_2):
+        raise TypeError("geo_1 and geo_2 must be of the same type")
+
+    if not np.isfinite(atol) or atol < 0:
+        raise ValueError("atol must be finite and non-negative")
+
+    dist, _ = distance_to(geo_1, geo_2)
+    mutual_distance = bool(np.isclose(dist, 0, atol=atol))
+
+    # Mutual distance can be zero if the geometries overlap or touch.
+    # Hence, also check the intersection area or volume.
+    intersection = geo_1.shape.intersect(geo_2.shape)
+
+    if isinstance(geo_1, BluemiraFace):
+        intersection_size = intersection.Area()
+        intersection_atol = atol**2
+    else:
+        intersection_size = intersection.Volume()
+        intersection_atol = atol**3
+
+    intersection_is_zero = bool(np.isclose(intersection_size, 0, atol=intersection_atol))
+
+    # If both the distance and intersection size are within tolerance
+    # of zero, the geometries are considered to touch without overlap.
+    return bool(mutual_distance and intersection_is_zero)
